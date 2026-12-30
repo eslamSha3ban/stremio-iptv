@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.2"
+	version       = "1.3.3"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -49,6 +49,9 @@ const (
 	fallbackPerPass = 6
 	fallbackGap     = 4 * time.Second
 	fallbackPause   = 60 * time.Second
+
+	autoSync    = 24 * time.Hour
+	authCool    = 15 * time.Minute
 )
 
 // ---------- flexible json scalars ----------
@@ -266,9 +269,19 @@ func (g *Gate) cooling() (bool, string) {
 }
 
 func (g *Gate) trip(reason string) {
+	g.tripFor(reason, cooldown)
+}
+
+// tripAuth pauses for the shorter auth-specific window. It shares the same
+// coolUntil timer as the network cooldown, only with a different duration.
+func (g *Gate) tripAuth(reason string) {
+	g.tripFor(reason, authCool)
+}
+
+func (g *Gate) tripFor(reason string, d time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.coolUntil = time.Now().Add(cooldown)
+	g.coolUntil = time.Now().Add(d)
 	g.coolReason = reason
 	g.lastErr = reason
 }
@@ -342,6 +355,8 @@ func (g *Gate) fetch(rawurl, action string) ([]byte, error) {
 		reason := fmt.Sprintf("server answered HTTP %d", status)
 		if status == 401 || status == 403 {
 			reason = "السيرفر رفض الطلب (HTTP " + strconv.Itoa(status) + "). اتأكد من اليوزر والباسورد، ولو شغال على VPN جرّب من غيره"
+			g.tripAuth(reason)
+			return nil, fmt.Errorf("%s", reason)
 		}
 		if status == 429 {
 			reason = "server rate-limited us (HTTP 429)"
@@ -413,6 +428,23 @@ func markNoCat(kind string) {
 	cacheSet("nocat:"+kind, true, 720*time.Hour)
 }
 
+type accountCache struct {
+	Info map[string]any `json:"info"`
+	At   int64          `json:"at"`
+}
+
+// loadAccount shows the last known account info without touching the panel.
+func loadAccount() {
+	var ac accountCache
+	if !cacheGet("account", 7*24*time.Hour, &ac) || ac.Info == nil {
+		return
+	}
+	gate.mu.Lock()
+	gate.userInfo = ac.Info
+	gate.loginAt = time.Unix(ac.At, 0)
+	gate.mu.Unlock()
+}
+
 // loginInfo does exactly one upstream call and remembers the account info.
 func loginInfo() (map[string]any, error) {
 	body, err := gate.api(url.Values{})
@@ -443,6 +475,7 @@ func loginInfo() (map[string]any, error) {
 	gate.loginAt = time.Now()
 	gate.loginErr = ""
 	gate.mu.Unlock()
+	cacheSet("account", accountCache{Info: out.UserInfo, At: time.Now().Unix()}, 7*24*time.Hour)
 	return out.UserInfo, nil
 }
 
@@ -1548,6 +1581,24 @@ func addonHandler(w http.ResponseWriter, r *http.Request) {
 
 var port = defaultPort
 
+// expString renders exp_date whether the panel sends it as a number or a string.
+func expString(v any) string {
+	switch t := v.(type) {
+	case float64:
+		if t > 0 {
+			return time.Unix(int64(t), 0).Format("2006-01-02")
+		}
+	case string:
+		if n, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64); err == nil && n > 0 {
+			return time.Unix(n, 0).Format("2006-01-02")
+		}
+		if t != "" {
+			return t
+		}
+	}
+	return "—"
+}
+
 func mask(s string) string {
 	if len(s) <= 2 {
 		return strings.Repeat("*", len(s))
@@ -1627,9 +1678,7 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 	status := "—"
 	if ui != nil {
 		if v, ok := ui["exp_date"]; ok && v != nil {
-			if n, ok := v.(float64); ok && n > 0 {
-				exp = time.Unix(int64(n), 0).Format("2006-01-02")
-			}
+			exp = expString(v)
 		}
 		if v, ok := ui["max_connections"]; ok && v != nil {
 			maxConn = fmt.Sprint(v)
@@ -1753,9 +1802,7 @@ func handleSave(w http.ResponseWriter, r *http.Request) {
 			if v, ok := info[k]; ok {
 				val := fmt.Sprint(v)
 				if k == "exp_date" {
-					if n, ok := v.(float64); ok && n > 0 {
-						val = time.Unix(int64(n), 0).Format("2006-01-02")
-					}
+					val = expString(v)
 				}
 				msg += fmt.Sprintf(`<tr><td>%s</td><td>%s</td></tr>`, k, html.EscapeString(val))
 			}
@@ -1859,13 +1906,17 @@ func rebuildKind(kind string) error {
 // at a time, stopping at the first real failure.
 func refreshKinds(kinds []string) map[string]string {
 	out := map[string]string{}
+	if configured() && getCfg().Mode != "m3u" {
+		loginInfo()
+	}
 	for _, k := range kinds {
 		// only the category list is dropped up front; the old index stays until
 		// the new one is in hand, so a failure keeps the previous data serving
 		if getCfg().Mode == "m3u" {
 			clearCache([]string{"m3u:"})
 		} else {
-			clearCache([]string{"cats:" + k})
+			// re-probe the whole-account capability once per refresh
+			clearCache([]string{"cats:" + k, "nocat:" + k})
 		}
 		if cooling, reason := gate.cooling(); cooling {
 			out[k] = "متوقف مؤقتاً بعد خطأ: " + reason
@@ -2047,11 +2098,16 @@ func main() {
 	}
 
 	ensureKey()
+	loadAccount()
+	if configured() {
+		// one login probe at startup so the page shows the account without a click
+		go func() { loginInfo() }()
+	}
 	go func() {
-		// every 12 hours, refresh the kinds that are already in use, in the
+		// every 24 hours, refresh the kinds that are already in use, in the
 		// background, one request at a time
 		for {
-			time.Sleep(12 * time.Hour)
+			time.Sleep(autoSync)
 			kiMu.Lock()
 			kinds := make([]string, 0, len(kiMem))
 			for k := range kiMem {
