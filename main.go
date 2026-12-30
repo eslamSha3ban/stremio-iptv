@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.9"
+	version       = "1.3.10"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -2400,8 +2400,12 @@ func handlePlaylist(w http.ResponseWriter, r *http.Request) {
 			if name == "" {
 				continue
 			}
-			fmt.Fprintf(&sb, "#EXTINF:-1 tvg-name=%s tvg-logo=%s group-title=%s,%s\n%s\n",
-				m3uQuote(name), m3uQuote(it.Logo), m3uQuote(it.Cat), name, liveURL(it.ID))
+			group := it.Cat
+			if group == "" {
+				group = "Live"
+			}
+			fmt.Fprintf(&sb, "#EXTINF:-1 tvg-id=%s tvg-name=%s tvg-logo=%s group-title=%s,%s\n#EXTGRP:%s\n%s\n",
+				m3uQuote(""), m3uQuote(name), m3uQuote(it.Logo), m3uQuote(group), name, group, liveURL(it.ID))
 		}
 	}
 
@@ -2416,8 +2420,8 @@ func handlePlaylist(w http.ResponseWriter, r *http.Request) {
 				if group == "" {
 					group = "Movies"
 				}
-				fmt.Fprintf(&sb, "#EXTINF:-1 tvg-name=%s tvg-logo=%s group-title=%s,%s\n%s\n",
-					m3uQuote(name), m3uQuote(it.Logo), m3uQuote(group), name, vodURL(it.ID, it.Ext))
+				fmt.Fprintf(&sb, "#EXTINF:-1 tvg-id=%s tvg-name=%s tvg-logo=%s group-title=%s,%s\n#EXTGRP:%s\n%s\n",
+					m3uQuote(""), m3uQuote(name), m3uQuote(it.Logo), m3uQuote(group), name, group, vodURL(it.ID, it.Ext))
 			}
 		}
 	}
