@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"crypto/sha1"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -32,7 +33,7 @@ import (
 )
 
 const (
-	version       = "1.3.11"
+	version       = "1.3.12"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -54,9 +55,13 @@ const (
 
 	// the whole-account calls return the entire library, so they get a much
 	// longer timeout and a much larger ceiling than the small calls
+	imgMaxBytes = 6 << 20
+	imgCacheCap = 300 << 20
+	imgWorkers  = 4
+
 	bulkTimeout  = 90 * time.Second
 	bulkMaxBytes = 200 << 20
-	authCool    = 15 * time.Minute
+	authCool     = 15 * time.Minute
 )
 
 // ---------- flexible json scalars ----------
@@ -258,15 +263,15 @@ type Gate struct {
 	mu          sync.Mutex
 	gapOverride time.Duration
 	last        time.Time
-	coolUntil  time.Time
-	coolReason string
-	calls      int
-	lastErr    string
-	lastCallAt time.Time
-	lastAction string
-	userInfo   map[string]any
-	loginAt    time.Time
-	loginErr   string
+	coolUntil   time.Time
+	coolReason  string
+	calls       int
+	lastErr     string
+	lastCallAt  time.Time
+	lastAction  string
+	userInfo    map[string]any
+	loginAt     time.Time
+	loginErr    string
 }
 
 var gate = &Gate{}
@@ -559,6 +564,8 @@ func guard(next http.Handler) http.Handler {
 			u2 := *r.URL
 			u2.Path = strings.TrimPrefix(r.URL.Path, pre)
 			r2.URL = &u2
+			r2.Header = r.Header.Clone()
+			r2.Header.Set("X-Addon-Prefix", pre)
 			next.ServeHTTP(w, r2)
 			return
 		}
@@ -701,13 +708,13 @@ type LiveStream struct {
 }
 
 type VodStream struct {
-	Name    string `json:"name"`
+	Name     string `json:"name"`
 	StreamID FlexID `json:"stream_id"`
-	Icon    string `json:"stream_icon"`
-	Rating  string `json:"rating"`
-	Ext     string `json:"container_extension"`
-	CatID   FlexID `json:"category_id"`
-	Plot    string `json:"plot"`
+	Icon     string `json:"stream_icon"`
+	Rating   string `json:"rating"`
+	Ext      string `json:"container_extension"`
+	CatID    FlexID `json:"category_id"`
+	Plot     string `json:"plot"`
 }
 
 type SeriesItem struct {
@@ -1462,7 +1469,7 @@ func searchIndex(li *loadedIndex, query string) []indexItem {
 	return out
 }
 
-func metaFromIndex(typ string, it indexItem) map[string]any {
+func metaFromIndex(r *http.Request, typ string, it indexItem) map[string]any {
 	var id string
 	if getCfg().Mode == "m3u" {
 		id = "iptv:x:" + it.ID
@@ -1478,13 +1485,17 @@ func metaFromIndex(typ string, it indexItem) map[string]any {
 		id = "iptv:s:" + it.ID
 	}
 	idxPut(id, metaIndexEntry{Name: it.Name, Logo: it.Logo, Desc: it.Plot, Group: it.Cat})
-	return metaPreview(id, typ, it.Name, it.Logo, it.Plot, it.Cat)
+	poster := it.Logo
+	if r != nil {
+		poster = imgProxyURL(r, it.Logo)
+	}
+	return metaPreview(id, typ, it.Name, poster, it.Plot, it.Cat)
 }
 
 // catalogMetas answers a catalog page: a genre filter, or a full search across
 // the whole kind when Stremio passes a search query. Both come from the local
 // index, so neither costs a panel request.
-func catalogMetas(typ, genre, search string, skip int) ([]map[string]any, error) {
+func catalogMetas(r *http.Request, typ, genre, search string, skip int) ([]map[string]any, error) {
 	kind := kindFor(typ)
 	li, err := getKindIndex(kind)
 	if err != nil {
@@ -1510,7 +1521,7 @@ func catalogMetas(typ, genre, search string, skip int) ([]map[string]any, error)
 
 	out := make([]map[string]any, 0, len(picked))
 	for _, it := range picked {
-		out = append(out, metaFromIndex(typ, it))
+		out = append(out, metaFromIndex(r, typ, it))
 	}
 	idxFlush()
 	return paginate(out, skip), nil
@@ -1530,7 +1541,7 @@ func paginate(in []map[string]any, skip int) []map[string]any {
 	return in
 }
 
-func metaObject(typ, id string) (map[string]any, error) {
+func metaObject(r *http.Request, typ, id string) (map[string]any, error) {
 	e, _ := idxGet(id)
 	name := e.Name
 	if name == "" {
@@ -1551,7 +1562,11 @@ func metaObject(typ, id string) (map[string]any, error) {
 					e.Desc = info.Info.Plot
 				}
 			}
-			m := metaPreview(id, "series", name, e.Logo, e.Desc, e.Group)
+			sp := e.Logo
+			if r != nil {
+				sp = imgProxyURL(r, e.Logo)
+			}
+			m := metaPreview(id, "series", name, sp, e.Desc, e.Group)
 			var seasons []string
 			for s := range info.Episodes {
 				seasons = append(seasons, s)
@@ -1590,7 +1605,11 @@ func metaObject(typ, id string) (map[string]any, error) {
 			return m, nil
 		}
 	}
-	m := metaPreview(id, typ, name, e.Logo, e.Desc, e.Group)
+	poster := e.Logo
+	if r != nil {
+		poster = imgProxyURL(r, e.Logo)
+	}
+	m := metaPreview(id, typ, name, poster, e.Desc, e.Group)
 	if typ == "channel" {
 		// Stremio's channel type plays its videos, so the channel itself is the single video.
 		m["videos"] = []any{map[string]any{
@@ -1736,16 +1755,16 @@ func addonHandler(w http.ResponseWriter, r *http.Request) {
 			extra = parts[2]
 		}
 		genre, search, skip := splitExtra(extra)
-		metas, err := catalogMetas(typ, genre, search, skip)
+		metas, err := catalogMetas(r, typ, genre, search, skip)
 		if err != nil {
-			writeJSON(w, map[string]any{"metas": []any{}, "cacheMaxAge": 300})
+			writeJSON(w, map[string]any{"metas": []any{}, "cacheMaxAge": 3600})
 			return
 		}
 		if metas == nil {
 			metas = []map[string]any{}
 		}
 		_ = catID
-		writeJSON(w, map[string]any{"metas": metas, "cacheMaxAge": 300})
+		writeJSON(w, map[string]any{"metas": metas, "cacheMaxAge": 3600})
 		return
 	}
 
@@ -1756,7 +1775,7 @@ func addonHandler(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		m, err := metaObject(parts[0], parts[1])
+		m, err := metaObject(r, parts[0], parts[1])
 		if err != nil {
 			writeJSON(w, map[string]any{"meta": nil})
 			return
@@ -1910,6 +1929,9 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(&sb, `<div class="card"><p class="ok">✔ اتمسح كاش %s. اقفل Stremio (Cmd+Q) وافتحه تاني، وبعدها أول ما تفتح القسم هيقرأ من السيرفر من جديد.</p></div>`, label)
 	}
+	if r.URL.Query().Get("imgcleared") != "" {
+		sb.WriteString(`<div class="card"><p class="ok">✔ اتمسح كاش الصور. مفيش حاجة اتأثرت — الصور هتتحمل تاني أول ما تفتح قسم.</p></div>`)
+	}
 	if cooling {
 		fmt.Fprintf(&sb, `<div class="card"><p class="bad">متوقف مؤقتاً بعد خطأ من السيرفر: %s</p><p class="muted">مش هبعت أي طلب تاني لمدة %d دقيقة. ده اللي بيمنع البان.</p></div>`, html.EscapeString(reason), int(cooldown.Minutes()))
 	}
@@ -1937,6 +1959,14 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(&sb, `<tr><td>%s</td><td>%s</td></tr>`, kk[1], html.EscapeString(indexStatus(kk[0])))
 	}
 	sb.WriteString(`</table><p class="muted">لو مكتوب "بيكمل لوحده"، البرنامج بيكمل باقي الأقسام على دفعات صغيرة وبيقف بين كل قسم والتاني، عشان السيرفر مايزعلش.</p></div>`)
+
+	// image cache
+	imgBytes, imgCount := imgCacheStats()
+	sb.WriteString(`<div class="card"><h2>كاش الصور (البوسترات واللوجوهات)</h2>`)
+	fmt.Fprintf(&sb, `<p>المساحة المستخدمة: <strong>%s</strong> من %s — %d صورة</p>`, humanBytes(imgBytes), humanBytes(imgCacheCap), imgCount)
+	sb.WriteString(`<p class="muted">كل صورة بتتحمل من السيرفر مرة واحدة بس وبعدها بتتقدم من هنا، عشان الأقسام تفتح بسرعة والسيرفر مايزعلش. لما الكاش يوصل الحد، أقدم الصور بتتمسح لوحدها.</p>
+<form method="post" action="/imgclear"><button class="ghost" type="submit">امسح كاش الصور</button></form>
+<p class="muted">المسح آمن تماماً: الصور هتتحمل تاني أول ما تفتح أي قسم.</p></div>`)
 
 	fmt.Fprintf(&sb, `<div class="card"><h2>التركيب في Stremio</h2>
 <p>افتح Stremio، وبعدين دوس على الزرار ده:</p>
@@ -2442,6 +2472,251 @@ func emitPlaylistKind(sb *strings.Builder, kind string, urlFor func(indexItem) s
 	}
 }
 
+// ---------- image proxy ----------
+// Posters and logos are fetched from the panel once, stored on disk and then
+// served from here. Catalogs only ever carry the proxy URL, so a slow image can
+// never hold up a catalog response.
+
+var (
+	imgSem      = make(chan struct{}, imgWorkers)
+	hostMu      sync.Mutex
+	hostCache   = map[string]bool{}
+	hostCacheAt time.Time
+)
+
+// allowedImageHosts is the panel host plus every host that appears in an
+// indexed logo. Anything else is refused, so the proxy cannot be used to reach
+// arbitrary addresses.
+func allowedImageHosts() map[string]bool {
+	hostMu.Lock()
+	defer hostMu.Unlock()
+	if len(hostCache) > 0 && time.Since(hostCacheAt) < 10*time.Minute {
+		return hostCache
+	}
+	out := map[string]bool{}
+	if u, err := url.Parse(serverBase()); err == nil {
+		out[strings.ToLower(u.Hostname())] = true
+	}
+	add := func(logo string) {
+		if u, err := url.Parse(logo); err == nil && u.Hostname() != "" {
+			out[strings.ToLower(u.Hostname())] = true
+		}
+	}
+	for _, kind := range []string{"live", "vod", "series"} {
+		var ki kindIndex
+		kiMu.Lock()
+		li, ok := kiMem[kind]
+		kiMu.Unlock()
+		if ok {
+			for _, it := range li.idx.Items {
+				add(it.Logo)
+			}
+			continue
+		}
+		if cacheGet("index:"+kind, 720*time.Hour, &ki) {
+			for _, it := range ki.Items {
+				add(it.Logo)
+			}
+		}
+	}
+	hostCache = out
+	hostCacheAt = time.Now()
+	return out
+}
+
+func imgPath(src string) string {
+	sum := sha1.Sum([]byte(src))
+	return filepath.Join(dataDir, "img", hex.EncodeToString(sum[:]))
+}
+
+func handleImg(w http.ResponseWriter, r *http.Request) {
+	enc := strings.TrimPrefix(r.URL.Path, "/img/")
+	raw, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	src := string(raw)
+	u, err := url.Parse(src)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !allowedImageHosts()[strings.ToLower(u.Hostname())] {
+		http.NotFound(w, r)
+		return
+	}
+	path := imgPath(src)
+	if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+		os.Chtimes(path, time.Now(), time.Now()) // keep it warm for eviction
+		w.Header().Set("Content-Type", http.DetectContentType(b))
+		w.Header().Set("Cache-Control", "public, max-age=604800")
+		w.Write(b)
+		return
+	}
+	imgSem <- struct{}{}
+	defer func() { <-imgSem }()
+	cl := &http.Client{Timeout: 15 * time.Second}
+	req, err := http.NewRequest("GET", src, nil)
+	if err != nil {
+		imgFallback(w, r, src)
+		return
+	}
+	req.Header.Set("User-Agent", "StremioIPTV/"+version)
+	resp, err := cl.Do(req)
+	if err != nil {
+		imgFallback(w, r, src)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		imgFallback(w, r, src)
+		return
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, imgMaxBytes))
+	if err != nil || len(b) == 0 {
+		imgFallback(w, r, src)
+		return
+	}
+	os.MkdirAll(filepath.Join(dataDir, "img"), 0o755)
+	if tmp := path + ".tmp"; os.WriteFile(tmp, b, 0o644) == nil {
+		os.Rename(tmp, path)
+	}
+	go evictImages()
+	w.Header().Set("Content-Type", http.DetectContentType(b))
+	w.Header().Set("Cache-Control", "public, max-age=604800")
+	w.Write(b)
+}
+
+// imgFallback sends the player straight to the panel when this addon cannot get
+// the image itself. A redirect beats a broken tile: the poster still shows if the
+// panel is reachable from the device, and nothing is cached so the next try is real.
+func imgFallback(w http.ResponseWriter, r *http.Request, src string) {
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, src, http.StatusFound)
+}
+
+// imgCacheStats reports how much space the image cache is using right now.
+func imgCacheStats() (int64, int) {
+	entries, err := os.ReadDir(filepath.Join(dataDir, "img"))
+	if err != nil {
+		return 0, 0
+	}
+	var total int64
+	var n int
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		total += info.Size()
+		n++
+	}
+	return total, n
+}
+
+// clearImgCache deletes every cached image. Nothing else depends on these files,
+// so the only effect is that the next poster is fetched again from the panel.
+func clearImgCache() (int, error) {
+	dir := filepath.Join(dataDir, "img")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	var n int
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if os.Remove(filepath.Join(dir, e.Name())) == nil {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func humanBytes(b int64) string {
+	switch {
+	case b >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(b)/float64(1<<30))
+	case b >= 1<<20:
+		return fmt.Sprintf("%d MB", b>>20)
+	case b >= 1<<10:
+		return fmt.Sprintf("%d KB", b>>10)
+	}
+	return fmt.Sprintf("%d B", b)
+}
+
+// evictImages keeps the image cache under its cap, oldest first.
+func evictImages() {
+	dir := filepath.Join(dataDir, "img")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type fi struct {
+		path string
+		size int64
+		mod  time.Time
+	}
+	var files []fi
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, fi{filepath.Join(dir, e.Name()), info.Size(), info.ModTime()})
+		total += info.Size()
+	}
+	if total <= imgCacheCap {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
+	for _, f := range files {
+		if total <= imgCacheCap {
+			break
+		}
+		if os.Remove(f.path) == nil {
+			total -= f.size
+		}
+	}
+}
+
+// handleImgClear empties the image cache from the setup page.
+func handleImgClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	clearImgCache()
+	http.Redirect(w, r, "/?imgcleared=1", http.StatusFound)
+}
+
+// imgProxyURL turns a panel image URL into one served by this addon, keeping
+// whatever path prefix the request arrived under.
+func imgProxyURL(r *http.Request, src string) string {
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return ""
+	}
+	u, err := url.Parse(src)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	prefix := r.Header.Get("X-Addon-Prefix")
+	return scheme + "://" + r.Host + prefix + "/img/" + base64.RawURLEncoding.EncodeToString([]byte(src))
+}
+
 // handlePlaylist serves the whole account as a plain M3U playlist, for players
 // that only take a playlist URL: live channels first, then movies, each in the
 // panel's category order. Series are left out on purpose — each series is dozens
@@ -2621,6 +2896,8 @@ func main() {
 	mux.HandleFunc("/key", handleSetKey)
 	mux.HandleFunc("/lan", handleLAN)
 	mux.HandleFunc("/playlist.m3u", handlePlaylist)
+	mux.HandleFunc("/img/", handleImg)
+	mux.HandleFunc("/imgclear", handleImgClear)
 	mux.HandleFunc("/restart", handleRestart)
 	mux.HandleFunc("/status.json", handleStatus)
 	mux.HandleFunc("/manifest.json", addonHandler)
