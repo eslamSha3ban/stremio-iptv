@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.6"
+	version       = "1.3.7"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -83,6 +83,9 @@ type Config struct {
 	// Key guards the bookmarkable refresh URL. Generated once and kept in the
 	// config so a bookmark survives a reboot.
 	Key string `json:"key,omitempty"`
+	// LAN opens the listener to the local network. Off by default: when it is
+	// on, only /refresh answers to non-local addresses, and only with the key.
+	LAN bool `json:"lan,omitempty"`
 }
 
 var (
@@ -469,6 +472,73 @@ func snippet(b []byte) string {
 		t = t[:200]
 	}
 	return t
+}
+
+func bindAddr() string {
+	if getCfg().LAN {
+		return "0.0.0.0"
+	}
+	return "127.0.0.1"
+}
+
+// lanIP returns the Mac's current private IPv4 address, preferring en0.
+func lanIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipnet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() {
+				continue
+			}
+			if !(ip4[0] == 10 || (ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31) || (ip4[0] == 192 && ip4[1] == 168)) {
+				continue
+			}
+			if strings.HasPrefix(ifc.Name, "en") {
+				return ip4.String()
+			}
+			if fallback == "" {
+				fallback = ip4.String()
+			}
+		}
+	}
+	return fallback
+}
+
+// guard keeps everything but /refresh off the local network. Loopback is
+// always allowed; a non-local caller only ever reaches /refresh, and that
+// still has to carry the key.
+func guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
+		}
+		loop := host == "127.0.0.1" || host == "::1" || host == "localhost"
+		if !loop {
+			if !getCfg().LAN || r.URL.Path != "/refresh" {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, "غير متاح من الشبكة")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func serverBase() string {
@@ -1880,6 +1950,26 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 <button type="submit">احفظ المفتاح</button>
 </form>
 <p class="muted">من ١٢ لـ٦٤ حرف: حروف إنجليزي أو أرقام أو - أو _. تغييره يوقف الروابط القديمة.</p>`, port, html.EscapeString(key), html.EscapeString(key))
+
+		// local-network access for a Shortcut on the phone
+		sb.WriteString(`<h2>الوصول من الموبايل (نفس الشبكة)</h2>`)
+		if !c.LAN {
+			sb.WriteString(`<p class="bad">مقفول. البرنامج بيسمع على 127.0.0.1 بس، فالموبايل مش هيوصله.</p>
+<p>لو فتحته، أي جهاز على نفس الواي فاي هيقدر يبعت طلب التحديث لو معاه المفتاح. باقي الصفحة (البيانات، الإعدادات، المفتاح نفسه) هتفضل مقفولة على أي جهاز تاني — بس اللي جاي من الجهاز ده.</p>
+<form method="post" action="/lan"><input type="hidden" name="on" value="1"><button type="submit">افتح الوصول من الشبكة</button></form>`)
+		} else {
+			sb.WriteString(`<p class="ok">مفتوح على الشبكة المحلية.</p>`)
+			if ip := lanIP(); ip != "" {
+				fmt.Fprintf(&sb, `<p>رابط التحديث من الموبايل (Shortcuts → Get Contents of URL):</p>
+<p><code>http://%s:%d/refresh?key=%s&amp;k=all</code></p>
+<p class="muted">لو الـIP اتغير (بعد إعادة تشغيل الراوتر مثلاً)، افتح الصفحة دي من الماك وخد الرابط الجديد.</p>`, ip, port, html.EscapeString(key))
+			} else {
+				sb.WriteString(`<p class="bad">مش لاقي عنوان الشبكة. اتأكد إن الماك على الواي فاي.</p>`)
+			}
+			sb.WriteString(`<p class="bad">تحذير: أي جهاز على نفس الواي فاي ومعه المفتاح يقدر يشغّل التحديث. غيّر المفتاح لو حسيت إنه اتكشف.</p>
+<form method="post" action="/lan"><input type="hidden" name="on" value="0"><button class="ghost" type="submit">اقفل الوصول من الشبكة</button></form>
+<p class="muted">أول مرة بعد التفعيل، الماك ممكن يسأل: "Do you want the application iptv-addon to accept incoming network connections?" — اختار Allow. لو مقفول، افتح System Settings → Network → Firewall → Options واسمح لـ iptv-addon.</p>`)
+		}
 	}
 	sb.WriteString(`</div>`)
 
@@ -2249,6 +2339,44 @@ func handleSetKey(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/?keysaved=1", http.StatusFound)
 }
 
+// handleLAN turns local-network access on or off. It needs a restart to bind.
+func handleLAN(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	r.ParseForm()
+	on := r.FormValue("on") == "1"
+	c := getCfg()
+	changed := c.LAN != on
+	c.LAN = on
+	if err := saveConfig(c); err != nil {
+		http.Redirect(w, r, "/?lanerror=1", http.StatusFound)
+		return
+	}
+	if changed {
+		logLine("[lan] set to %v, restart needed", on)
+		page(w, `<h1>اتحفظ</h1><div class="card"><p>لازم البرنامج يعيد التشغيل عشان الإعداد الجديد يشتغل.</p>
+<form method="post" action="/restart"><button type="submit">أعد تشغيل البرنامج</button></form>
+<p class="muted">لو البرنامج مش مثبت كخدمة، اقفله وشغّله تاني بنفسك.</p></div><p><a href="/">رجوع</a></p>`)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func handleRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	logLine("[app] restart requested from the page")
+	page(w, `<h1>بيعيد التشغيل…</h1><p>استنى ثانيتين وافتح الصفحة تاني.</p>`)
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		os.Exit(0)
+	}()
+}
+
 func handleReset(w http.ResponseWriter, r *http.Request) {
 	cfgMu.Lock()
 	lastKey = cfg.Key
@@ -2332,7 +2460,7 @@ func main() {
 
 	fixedPort := os.Getenv("IPTV_PORT") != ""
 	for i := 0; ; i++ {
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", bindAddr(), port))
 		if err == nil {
 			ln.Close()
 			break
@@ -2364,6 +2492,8 @@ func main() {
 	mux.HandleFunc("/reset", handleReset)
 	mux.HandleFunc("/refresh", handleRefresh)
 	mux.HandleFunc("/key", handleSetKey)
+	mux.HandleFunc("/lan", handleLAN)
+	mux.HandleFunc("/restart", handleRestart)
 	mux.HandleFunc("/status.json", handleStatus)
 	mux.HandleFunc("/manifest.json", addonHandler)
 	mux.HandleFunc("/catalog/", addonHandler)
@@ -2374,7 +2504,13 @@ func main() {
 	fmt.Printf("\nIPTV addon for Stremio v%s\n", version)
 	fmt.Printf("الصفحة: %s\n", u)
 	fmt.Printf("Manifest: %smanifest.json\n", u)
-	fmt.Printf("البيانات محفوظة في: %s\n\n", dataDir)
+	fmt.Printf("البيانات محفوظة في: %s\n", dataDir)
+	if getCfg().LAN {
+		fmt.Printf("LAN mode is on — listening on 0.0.0.0:%d, LAN address %s\n", port, lanIP())
+	} else {
+		fmt.Printf("listening on 127.0.0.1:%d (LAN mode off)\n", port)
+	}
+	fmt.Printf("\n")
 	fmt.Printf("سيب النافذة دي مفتوحة. اقفلها لما تخلص.\n\n")
 
 	if !configured() && os.Getenv("IPTV_NO_OPEN") == "" {
@@ -2407,7 +2543,7 @@ func main() {
 		}
 	}()
 
-	if err := http.ListenAndServe(fmt.Sprintf("127.0.0.1:%d", port), mux); err != nil {
+	if err := http.ListenAndServe(fmt.Sprintf("%s:%d", bindAddr(), port), guard(mux)); err != nil {
 		fmt.Printf("مشكلة في التشغيل: %v\n", err)
 		os.Exit(1)
 	}
