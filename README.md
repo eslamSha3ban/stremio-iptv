@@ -25,6 +25,14 @@ That installs a launchd LaunchAgent (no sudo): starts at login, no Terminal wind
 
 Install in Stremio with `http://127.0.0.1:7099/manifest.json`.
 
+## Images
+
+Posters and logos are fetched from the panel once, written to disk and served from the addon's own origin
+(`/img/<base64 of the source URL>`, and under `/t/<key>/img/…` when LAN mode is on). Catalogs only ever carry
+the proxy URL, so a slow image can never hold up a catalog response. The image cache is capped at 300 MB with
+oldest-first eviction; the setup page shows the current size and has a clear button. If an image cannot be
+fetched, the request redirects to the panel URL instead of returning a broken tile.
+
 ## Build
 
 ```
