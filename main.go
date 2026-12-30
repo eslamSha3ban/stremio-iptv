@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.1"
+	version       = "1.3.2"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -43,6 +43,12 @@ const (
 	ttlStreams    = 12 * time.Hour
 	ttlSeriesInfo = 24 * time.Hour
 	ttlIndex      = 30 * 24 * time.Hour
+
+	// the per-category fallback is the heaviest thing the addon can do, so it
+	// walks a few categories per pass, slowly, and resumes on the next pass
+	fallbackPerPass = 6
+	fallbackGap     = 4 * time.Second
+	fallbackPause   = 60 * time.Second
 )
 
 // ---------- flexible json scalars ----------
@@ -228,8 +234,9 @@ func resetIndex() {
 // ---------- upstream gate ----------
 
 type Gate struct {
-	mu         sync.Mutex
-	last       time.Time
+	mu          sync.Mutex
+	gapOverride time.Duration
+	last        time.Time
 	coolUntil  time.Time
 	coolReason string
 	calls      int
@@ -242,6 +249,12 @@ type Gate struct {
 }
 
 var gate = &Gate{}
+
+func (g *Gate) setGap(d time.Duration) {
+	g.mu.Lock()
+	g.gapOverride = d
+	g.mu.Unlock()
+}
 
 func (g *Gate) cooling() (bool, string) {
 	g.mu.Lock()
@@ -270,7 +283,11 @@ func (g *Gate) do(rawurl, action string) ([]byte, int, error) {
 		g.mu.Unlock()
 		return nil, 0, fmt.Errorf("addon paused after an error from your server: %s", r)
 	}
-	if d := minGap - time.Since(g.last); d > 0 {
+	gap := minGap
+	if g.gapOverride > 0 {
+		gap = g.gapOverride
+	}
+	if d := gap - time.Since(g.last); d > 0 {
 		time.Sleep(d)
 	}
 	g.last = time.Now()
@@ -844,9 +861,12 @@ type indexItem struct {
 }
 
 type kindIndex struct {
-	Kind  string      `json:"kind"`
-	Built int64       `json:"built"`
-	Items []indexItem `json:"items"`
+	Kind    string      `json:"kind"`
+	Built   int64       `json:"built"`
+	Partial bool        `json:"partial,omitempty"`
+	Done    []string    `json:"done,omitempty"`
+	Total   int         `json:"total,omitempty"`
+	Items   []indexItem `json:"items"`
 }
 
 type loadedIndex struct {
@@ -990,44 +1010,88 @@ func buildKindIndex(kind string) (*kindIndex, error) {
 			cacheSet("index:"+kind, ki, 720*time.Hour)
 			return ki, nil
 		}
+		if len(cats) > 0 {
+			// a whole-account call that answers empty while categories exist
+			// means the panel does not support it: stop probing it
+			markNoCat(kind)
+		}
 	}
 
-	// Fallback: the panel refused the whole-account call, so walk the categories.
+	// Fallback: the panel refuses whole-account listing, so walk the categories
+	// a few at a time, slowly, resuming where the previous pass stopped.
+	prev := &kindIndex{}
+	if !cacheGet("index:"+kind, 720*time.Hour, prev) || prev.Kind != kind {
+		prev = &kindIndex{Kind: kind}
+	}
+	ki.Items = append(ki.Items, prev.Items...)
+	ki.Done = append(ki.Done, prev.Done...)
+	ki.Total = len(cats)
+	done := map[string]bool{}
+	for _, d := range ki.Done {
+		done[d] = true
+	}
+
+	gate.setGap(fallbackGap)
+	defer gate.setGap(0)
+
+	// the very first pass stays tiny so the first catalog open returns quickly;
+	// later passes take more
+	perPass := fallbackPerPass
+	if len(prev.Items) == 0 {
+		perPass = 2
+	}
+
+	added := 0
 	for _, c := range cats {
+		if done[c.ID] {
+			continue
+		}
+		if added >= perPass {
+			break
+		}
 		if cooling, _ := gate.cooling(); cooling {
 			break
 		}
+		var items []indexItem
+		var err error
 		switch kind {
 		case "live":
-			list, err := liveStreams(c.ID)
-			if err != nil {
-				continue
-			}
+			var list []LiveStream
+			list, err = liveStreams(c.ID)
 			for _, x := range list {
-				ki.Items = append(ki.Items, indexItem{ID: string(x.StreamID), Name: x.Name, Logo: x.Icon, Cat: c.Name})
+				items = append(items, indexItem{ID: string(x.StreamID), Name: x.Name, Logo: x.Icon, Cat: c.Name})
 			}
 		case "vod":
-			list, err := vodStreams(c.ID)
-			if err != nil {
-				continue
-			}
+			var list []VodStream
+			list, err = vodStreams(c.ID)
 			for _, x := range list {
-				ki.Items = append(ki.Items, indexItem{ID: string(x.StreamID), Name: x.Name, Logo: x.Icon, Cat: c.Name, Ext: x.Ext, Plot: x.Plot})
+				items = append(items, indexItem{ID: string(x.StreamID), Name: x.Name, Logo: x.Icon, Cat: c.Name, Ext: x.Ext, Plot: x.Plot})
 			}
 		case "series":
-			list, err := seriesList(c.ID)
-			if err != nil {
-				continue
-			}
+			var list []SeriesItem
+			list, err = seriesList(c.ID)
 			for _, x := range list {
-				ki.Items = append(ki.Items, indexItem{ID: string(x.SeriesID), Name: x.Name, Logo: x.Cover, Cat: c.Name, Plot: x.Plot})
+				items = append(items, indexItem{ID: string(x.SeriesID), Name: x.Name, Logo: x.Cover, Cat: c.Name, Plot: x.Plot})
 			}
 		}
+		if err != nil {
+			break // stop the pass; the next one picks up here
+		}
+		ki.Items = append(ki.Items, items...)
+		ki.Done = append(ki.Done, c.ID)
+		done[c.ID] = true
+		added++
 	}
-	if len(ki.Items) == 0 {
+	ki.Partial = len(ki.Done) < len(cats)
+	ki.Built = time.Now().Unix()
+	if len(ki.Items) == 0 && !ki.Partial {
 		return nil, fmt.Errorf("no items came back from the panel")
 	}
 	cacheSet("index:"+kind, ki, 720*time.Hour)
+	if ki.Partial {
+		// keep walking in the background, with a pause between passes
+		time.AfterFunc(fallbackPause, func() { continueIndex(kind) })
+	}
 	return ki, nil
 }
 
@@ -1035,8 +1099,12 @@ func getKindIndex(kind string) (*loadedIndex, error) {
 	kiMu.Lock()
 	if li, ok := kiMem[kind]; ok {
 		built := li.idx.Built
+		partial := li.idx.Partial
 		kiMu.Unlock()
 		maybeRefreshIndex(kind, built)
+		if partial {
+			continueIndex(kind)
+		}
 		return li, nil
 	}
 	kiMu.Unlock()
@@ -1048,6 +1116,9 @@ func getKindIndex(kind string) (*loadedIndex, error) {
 		kiMem[kind] = li
 		kiMu.Unlock()
 		maybeRefreshIndex(kind, ki.Built)
+		if ki.Partial {
+			continueIndex(kind)
+		}
 		return li, nil
 	}
 
@@ -1068,6 +1139,25 @@ func maybeRefreshIndex(kind string, built int64) {
 	if time.Since(time.Unix(built, 0)) < indexMaxAge {
 		return
 	}
+	kiMu.Lock()
+	if kiRefresh[kind] {
+		kiMu.Unlock()
+		return
+	}
+	kiRefresh[kind] = true
+	kiMu.Unlock()
+	go func() {
+		defer func() {
+			kiMu.Lock()
+			delete(kiRefresh, kind)
+			kiMu.Unlock()
+		}()
+		rebuildKind(kind)
+	}()
+}
+
+// continueIndex runs one more fallback pass for a partial index.
+func continueIndex(kind string) {
 	kiMu.Lock()
 	if kiRefresh[kind] {
 		kiMu.Unlock()
@@ -1321,6 +1411,28 @@ func streamObject(typ, id string) ([]map[string]any, error) {
 
 // ---------- http handlers ----------
 
+type recentLog struct {
+	mu    sync.Mutex
+	items []string
+}
+
+var recent = &recentLog{}
+
+// noteRequest records what Stremio asked for. The path only — never the query
+// string, which can carry the refresh key.
+func noteRequest(r *http.Request) {
+	entry := time.Now().Format("15:04:05") + "  " + r.URL.Path
+	if strings.Contains(r.URL.Path, "search=") {
+		entry += "  [search]"
+	}
+	recent.mu.Lock()
+	defer recent.mu.Unlock()
+	recent.items = append(recent.items, entry)
+	if len(recent.items) > 30 {
+		recent.items = recent.items[len(recent.items)-30:]
+	}
+}
+
 func cors(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Headers", "*")
@@ -1359,6 +1471,7 @@ func addonHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := strings.TrimPrefix(r.URL.Path, "/")
+	noteRequest(r)
 
 	if p == "manifest.json" {
 		writeJSON(w, manifest())
@@ -1442,6 +1555,23 @@ func mask(s string) string {
 	return s[:1] + strings.Repeat("*", len(s)-2) + s[len(s)-1:]
 }
 
+// indexStatus is the one-line progress of a kind's index.
+func indexStatus(kind string) string {
+	kiMu.Lock()
+	li, ok := kiMem[kind]
+	var cp kindIndex
+	kiMu.Unlock()
+	if ok {
+		cp = *li.idx
+	} else if !cacheGet("index:"+kind, 720*time.Hour, &cp) {
+		return "لسه ما اتبنى"
+	}
+	if cp.Partial {
+		return fmt.Sprintf("%d من %d قسم — بيكمل لوحده", len(cp.Done), cp.Total)
+	}
+	return fmt.Sprintf("كامل — %d عنصر", len(cp.Items))
+}
+
 func page(w http.ResponseWriter, body string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
@@ -1522,6 +1652,7 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(&sb, `<div class="card"><p class="bad">متوقف مؤقتاً بعد خطأ من السيرفر: %s</p><p class="muted">مش هبعت أي طلب تاني لمدة %d دقيقة. ده اللي بيمنع البان.</p></div>`, html.EscapeString(reason), int(cooldown.Minutes()))
 	}
 	fmt.Fprintf(&sb, `<div class="card"><table>
+<tr><td>الإصدار</td><td>%s</td></tr>
 <tr><td>السيرفر</td><td>%s</td></tr>
 <tr><td>المستخدم</td><td>%s</td></tr>
 <tr><td>حالة الحساب</td><td>%s</td></tr>
@@ -1529,13 +1660,22 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 <tr><td>أقصى أجهزة</td><td>%s</td></tr>
 <tr><td>طلبات اتبعتت</td><td>%d</td></tr>
 <tr><td>آخر تحقق</td><td>%s</td></tr>
-</table>`, html.EscapeString(c.Server), html.EscapeString(mask(c.User)), html.EscapeString(status), exp, html.EscapeString(maxConn), calls, loginAt.Format("2006-01-02 15:04"))
+</table>`, version, html.EscapeString(c.Server), html.EscapeString(mask(c.User)), html.EscapeString(status), exp, html.EscapeString(maxConn), calls, loginAt.Format("2006-01-02 15:04"))
 	if lastErr != "" {
 		fmt.Fprintf(&sb, `<p class="bad">آخر خطأ: %s</p>`, html.EscapeString(lastErr))
 	}
 	sb.WriteString(`</div>`)
 
 	manifestURL := fmt.Sprintf("http://127.0.0.1:%d/manifest.json", port)
+	sb.WriteString(`<div class="card"><h2>حالة الفهرس</h2><table>`)
+	for _, kk := range [][2]string{{"live", "القنوات"}, {"vod", "الأفلام"}, {"series", "المسلسلات"}} {
+		if getCfg().Mode == "m3u" && kk[0] != "live" {
+			continue
+		}
+		fmt.Fprintf(&sb, `<tr><td>%s</td><td>%s</td></tr>`, kk[1], html.EscapeString(indexStatus(kk[0])))
+	}
+	sb.WriteString(`</table><p class="muted">لو مكتوب "بيكمل لوحده"، البرنامج بيكمل باقي الأقسام على دفعات صغيرة وبيقف بين كل قسم والتاني، عشان السيرفر مايزعلش.</p></div>`)
+
 	fmt.Fprintf(&sb, `<div class="card"><h2>التركيب في Stremio</h2>
 <p>افتح Stremio، وبعدين دوس على الزرار ده:</p>
 <a class="btn" href="stremio://127.0.0.1:%d/manifest.json">أضف الـAddon لـStremio</a>
@@ -1823,6 +1963,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		"cooling":     cooling,
 		"cool_until":  gate.coolUntil.Format(time.RFC3339),
 		"cool_reason": gate.coolReason,
+		"recent":      append([]string{}, recent.items...),
 	})
 }
 
