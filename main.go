@@ -10,6 +10,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -31,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.0"
+	version       = "1.3.1"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -65,6 +66,9 @@ type Config struct {
 	User     string `json:"user"`
 	Pass     string `json:"pass"`
 	Playlist string `json:"playlist"`
+	// Key guards the bookmarkable refresh URL. Generated once and kept in the
+	// config so a bookmark survives a reboot.
+	Key string `json:"key,omitempty"`
 }
 
 var (
@@ -88,6 +92,15 @@ func loadConfig() {
 }
 
 func saveConfig(c Config) error {
+	if c.Key == "" {
+		// keep the existing key, or mint one, so the bookmark URL survives
+		c.Key = getCfg().Key
+		if c.Key == "" {
+			if buf := make([]byte, 24); func() bool { _, err := rand.Read(buf); return err == nil }() {
+				c.Key = hex.EncodeToString(buf)
+			}
+		}
+	}
 	b, _ := json.MarshalIndent(c, "", "  ")
 	if err := os.WriteFile(cfgPath, b, 0o600); err != nil {
 		return err
@@ -102,6 +115,21 @@ func getCfg() Config {
 	cfgMu.RLock()
 	defer cfgMu.RUnlock()
 	return cfg
+}
+
+// ensureKey returns the persistent refresh key, creating it on first run.
+func ensureKey() string {
+	c := getCfg()
+	if c.Key != "" || !configured() {
+		return c.Key
+	}
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	c.Key = hex.EncodeToString(b)
+	saveConfig(c)
+	return c.Key
 }
 
 func configured() bool {
@@ -879,6 +907,25 @@ func makeLoaded(ki *kindIndex) *loadedIndex {
 }
 
 func buildKindIndex(kind string) (*kindIndex, error) {
+	if getCfg().Mode == "m3u" {
+		if kind != "live" {
+			return nil, fmt.Errorf("M3U mode has live channels only")
+		}
+		entries, err := m3uPlaylist()
+		if err != nil {
+			return nil, err
+		}
+		ki := &kindIndex{Kind: kind, Built: time.Now().Unix()}
+		for i, e := range entries {
+			ki.Items = append(ki.Items, indexItem{ID: strconv.Itoa(i), Name: e.Name, Logo: e.Logo, Cat: e.Group})
+		}
+		if len(ki.Items) == 0 {
+			return nil, fmt.Errorf("the playlist came back empty")
+		}
+		cacheSet("index:"+kind, ki, 720*time.Hour)
+		return ki, nil
+	}
+
 	cats, _ := categories(kind) // cached 24 h; only needed for category names
 	catName := map[string]string{}
 	for _, c := range cats {
@@ -1034,14 +1081,7 @@ func maybeRefreshIndex(kind string, built int64) {
 			delete(kiRefresh, kind)
 			kiMu.Unlock()
 		}()
-		fresh, err := buildKindIndex(kind)
-		if err != nil {
-			return
-		}
-		li := makeLoaded(fresh)
-		kiMu.Lock()
-		kiMem[kind] = li
-		kiMu.Unlock()
+		rebuildKind(kind)
 	}()
 }
 
@@ -1094,6 +1134,11 @@ func searchIndex(li *loadedIndex, query string) []indexItem {
 
 func metaFromIndex(typ string, it indexItem) map[string]any {
 	var id string
+	if getCfg().Mode == "m3u" {
+		id = "iptv:x:" + it.ID
+		idxPut(id, metaIndexEntry{Name: it.Name, Logo: it.Logo, Desc: it.Plot, Group: it.Cat})
+		return metaPreview(id, typ, it.Name, it.Logo, it.Plot, it.Cat)
+	}
 	switch kindFor(typ) {
 	case "live":
 		id = "iptv:l:" + it.ID
@@ -1340,14 +1385,14 @@ func addonHandler(w http.ResponseWriter, r *http.Request) {
 		genre, search, skip := splitExtra(extra)
 		metas, err := catalogMetas(typ, genre, search, skip)
 		if err != nil {
-			writeJSON(w, map[string]any{"metas": []any{}, "cacheMaxAge": 3600})
+			writeJSON(w, map[string]any{"metas": []any{}, "cacheMaxAge": 300})
 			return
 		}
 		if metas == nil {
 			metas = []map[string]any{}
 		}
 		_ = catID
-		writeJSON(w, map[string]any{"metas": metas, "cacheMaxAge": 3600})
+		writeJSON(w, map[string]any{"metas": metas, "cacheMaxAge": 300})
 		return
 	}
 
@@ -1509,7 +1554,13 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 <form method="post" action="/refresh?k=series"><button class="ghost" type="submit">تحديث المسلسلات</button></form>`)
 	}
 	sb.WriteString(`<form method="post" action="/refresh?k=all"><button class="ghost" type="submit">تحديث كل حاجة</button></form>
-<p class="muted">بعد أي تحديث: اقفل Stremio بـCmd+Q وافتحه تاني، عشان Stremio نفسه ينسى النسخة القديمة اللي عنده.</p></div>`)
+<p class="muted">بعد أي تحديث: اقفل Stremio بـCmd+Q وافتحه تاني، عشان Stremio نفسه ينسى النسخة القديمة اللي عنده.</p>`)
+	if key := getCfg().Key; key != "" {
+		fmt.Fprintf(&sb, `<h2>رابط تحديث سريع</h2>
+<p>احفظ الرابط ده في Safari (Bookmarks) ودوس عليه وقت ما تحب — بيعمل تحديث كامل على طول، والصفحة بتقولك النتيجة.</p>
+<p><code>http://127.0.0.1:%d/refresh?key=%s&amp;k=all</code></p>`, port, html.EscapeString(key))
+	}
+	sb.WriteString(`</div>`)
 
 	sb.WriteString(`<div class="card"><form method="post" action="/test"><button class="ghost" type="submit">اختبر الاتصال بطلب واحد</button></form>
 <form method="post" action="/reset"><button class="ghost" type="submit">تغيير البيانات</button></form>
@@ -1621,34 +1672,131 @@ func handleTest(w http.ResponseWriter, r *http.Request) {
 <div class="card"><p>حالة الحساب: `+html.EscapeString(fmt.Sprint(info["status"]))+`</p></div><p><a href="/">رجوع</a></p>`)
 }
 
+func prefixesFor(k string) []string {
+	switch k {
+	case "live":
+		return []string{"cats:live", "live:", "index:live", "nocat:live", "m3u:"}
+	case "movies":
+		return []string{"cats:vod", "vod:", "index:vod", "nocat:vod"}
+	case "series":
+		return []string{"cats:series", "ser:", "index:series", "nocat:series"}
+	}
+	return []string{""}
+}
+
+func kindsFor(k string) []string {
+	switch k {
+	case "live":
+		return []string{"live"}
+	case "movies":
+		return []string{"vod"}
+	case "series":
+		return []string{"series"}
+	case "all":
+		if getCfg().Mode == "m3u" {
+			return []string{"live"}
+		}
+		return []string{"live", "vod", "series"}
+	}
+	return nil
+}
+
+// rebuildKind fetches a kind again and swaps it in. On failure the previous
+// index keeps serving.
+func rebuildKind(kind string) error {
+	ki, err := buildKindIndex(kind)
+	if err != nil {
+		return err
+	}
+	li := makeLoaded(ki)
+	kiMu.Lock()
+	kiMem[kind] = li
+	kiMu.Unlock()
+	return nil
+}
+
+// refreshKinds drops the cache for each kind and fetches it again, one request
+// at a time, stopping at the first real failure.
+func refreshKinds(kinds []string) map[string]string {
+	out := map[string]string{}
+	for _, k := range kinds {
+		// only the category list is dropped up front; the old index stays until
+		// the new one is in hand, so a failure keeps the previous data serving
+		if getCfg().Mode == "m3u" {
+			clearCache([]string{"m3u:"})
+		} else {
+			clearCache([]string{"cats:" + k})
+		}
+		if cooling, reason := gate.cooling(); cooling {
+			out[k] = "متوقف مؤقتاً بعد خطأ: " + reason
+			break
+		}
+		if err := rebuildKind(k); err != nil {
+			out[k] = "فشل: " + err.Error()
+			continue
+		}
+		kiMu.Lock()
+		n := 0
+		if li, ok := kiMem[k]; ok {
+			n = len(li.idx.Items)
+		}
+		kiMu.Unlock()
+		out[k] = fmt.Sprintf("تم (%d عنصر)", n)
+	}
+	return out
+}
+
 // handleRefresh clears cached content for one kind (or everything) without
 // touching the panel. The next catalog open does the one request.
 func handleRefresh(w http.ResponseWriter, r *http.Request) {
+	k := r.URL.Query().Get("k")
+	if k == "" {
+		k = "all"
+	}
+	kinds := kindsFor(k)
+
+	if r.Method == "GET" {
+		key := r.URL.Query().Get("key")
+		if kinds == nil || key == "" || key != getCfg().Key {
+			http.NotFound(w, r)
+			return
+		}
+		res := refreshKinds(kinds)
+		var sb strings.Builder
+		sb.WriteString(`<h1>تحديث المحتوى</h1><div class="card"><table>`)
+		for _, kind := range kinds {
+			label := map[string]string{"live": "القنوات", "vod": "الأفلام", "series": "المسلسلات"}[kind]
+			msg := res[kind]
+			cls := "ok"
+			if strings.HasPrefix(msg, "فشل") || strings.HasPrefix(msg, "متوقف") {
+				cls = "bad"
+			}
+			if msg == "" {
+				msg = "ما اتنفذش"
+				cls = "bad"
+			}
+			fmt.Fprintf(&sb, `<tr><td>%s</td><td class="%s">%s</td></tr>`, label, cls, html.EscapeString(msg))
+		}
+		sb.WriteString(`</table><p class="muted">لو حاجة فشلت، النسخة القديمة لسه شغالة زي ما هي.</p></div><p><a href="/">رجوع للصفحة</a></p>`)
+		page(w, sb.String())
+		return
+	}
+
 	if r.Method != "POST" {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	k := r.URL.Query().Get("k")
-	var prefixes []string
-	switch k {
-	case "live":
-		prefixes = []string{"cats:live", "live:", "index:live", "m3u:"}
-		resetKindIndex("live")
-	case "movies":
-		prefixes = []string{"cats:vod", "vod:", "index:vod"}
-		resetKindIndex("vod")
-	case "series":
-		prefixes = []string{"cats:series", "ser:", "index:series"}
-		resetKindIndex("series")
-	case "all":
-		prefixes = []string{""}
-		resetIndex()
-		resetKindIndex()
-	default:
+	if kinds == nil {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	clearCache(prefixes)
+	if k == "all" {
+		resetIndex()
+		resetKindIndex()
+	} else {
+		resetKindIndex(kinds[0])
+	}
+	clearCache(prefixesFor(k))
 	http.Redirect(w, r, "/?refreshed="+url.QueryEscape(k), http.StatusFound)
 }
 
@@ -1756,6 +1904,27 @@ func main() {
 	if !configured() && os.Getenv("IPTV_NO_OPEN") == "" {
 		go func() { time.Sleep(300 * time.Millisecond); openBrowser(u) }()
 	}
+
+	ensureKey()
+	go func() {
+		// every 12 hours, refresh the kinds that are already in use, in the
+		// background, one request at a time
+		for {
+			time.Sleep(12 * time.Hour)
+			kiMu.Lock()
+			kinds := make([]string, 0, len(kiMem))
+			for k := range kiMem {
+				kinds = append(kinds, k)
+			}
+			kiMu.Unlock()
+			for _, k := range kinds {
+				if cooling, _ := gate.cooling(); cooling {
+					break
+				}
+				rebuildKind(k)
+			}
+		}
+	}()
 
 	if err := http.ListenAndServe(fmt.Sprintf("127.0.0.1:%d", port), mux); err != nil {
 		fmt.Printf("مشكلة في التشغيل: %v\n", err)
