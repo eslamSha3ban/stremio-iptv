@@ -1,0 +1,39 @@
+name: Build Madar Instinct (iPhone)
+on:
+  push:
+    branches: [ios-app-instinct]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: brew install xcodegen
+      - run: ios/build.sh web
+      - run: ios/build.sh server
+      - name: Build app
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project Madar.xcodeproj -scheme Madar -configuration Release -destination 'generic/platform=iOS' -derivedDataPath dd CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build | tee ../ios.log
+          mkdir Payload
+          cp -R dd/Build/Products/Release-iphoneos/Madar.app Payload/
+          zip -qry ../Madar-Instinct.ipa Payload
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create madar-instinct-${{ github.run_number }} Madar-Instinct.ipa --target ${{ github.sha }} --title "Madar Instinct ${{ github.run_number }} (iPhone)" --notes "Built from the ios-app-instinct branch. The app inside is Madar; the file is Madar-Instinct.ipa so it is not confused with the ios-app build." --prerelease
+      - name: Show compile errors
+        if: failure()
+        run: |
+          grep -E "error:|error " ios.log 2>/dev/null | sort -u | head -10 | while read -r line; do echo "::error::$line"; done
