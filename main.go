@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.5"
+	version       = "1.3.6"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -1857,6 +1857,19 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 	sb.WriteString(`<form method="post" action="/refresh?k=all"><button class="ghost" type="submit">تحديث كل حاجة</button></form>
 <p class="muted">بعد أي تحديث: اقفل Stremio بـCmd+Q وافتحه تاني، عشان Stremio نفسه ينسى النسخة القديمة اللي عنده.</p>`)
 	if key := getCfg().Key; key != "" {
+		running, _, rst, rfin, rres := refreshRun.snapshot()
+		switch {
+		case running:
+			fmt.Fprintf(&sb, `<h2>آخر تحديث</h2><p class="ok">شغال دلوقتي — بدأ %s، والمحتوى القديم لسه شغال.</p>`, rst.Format("15:04"))
+		case !rfin.IsZero():
+			var parts []string
+			for _, kk := range []string{"live", "vod", "series"} {
+				if msg := rres[kk]; msg != "" {
+					parts = append(parts, kindLabel(kk)+": "+msg)
+				}
+			}
+			fmt.Fprintf(&sb, `<h2>آخر تحديث</h2><p>خلص %s — %s</p>`, rfin.Format("15:04"), html.EscapeString(strings.Join(parts, " • ")))
+		}
 		fmt.Fprintf(&sb, `<h2>رابط تحديث سريع</h2>
 <p>احفظ الرابط ده في Safari (Bookmarks) أو في Shortcut ودوس عليه وقت ما تحب — بيعمل تحديث كامل على طول، والصفحة بتقولك النتيجة.</p>
 <p><code>http://127.0.0.1:%d/refresh?key=%s&amp;k=all</code></p>
@@ -2056,6 +2069,105 @@ func refreshKinds(kinds []string) map[string]string {
 	return out
 }
 
+type refreshState struct {
+	mu       sync.Mutex
+	running  bool
+	kind     string
+	started  time.Time
+	finished time.Time
+	results  map[string]string
+}
+
+var refreshRun = &refreshState{}
+
+func (rs *refreshState) snapshot() (bool, string, time.Time, time.Time, map[string]string) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	res := map[string]string{}
+	for k, v := range rs.results {
+		res[k] = v
+	}
+	return rs.running, rs.kind, rs.started, rs.finished, res
+}
+
+// startRefresh kicks a refresh off in the background and returns at once. A
+// second request while one is running does nothing.
+func startRefresh(k string, kinds []string) bool {
+	refreshRun.mu.Lock()
+	if refreshRun.running {
+		refreshRun.mu.Unlock()
+		return false
+	}
+	refreshRun.running = true
+	refreshRun.kind = k
+	refreshRun.started = time.Now()
+	refreshRun.finished = time.Time{}
+	refreshRun.results = map[string]string{}
+	refreshRun.mu.Unlock()
+
+	logLine("[refresh] started k=%s kinds=%v", k, kinds)
+	go func() {
+		res := refreshKinds(kinds)
+		refreshRun.mu.Lock()
+		refreshRun.results = res
+		refreshRun.running = false
+		refreshRun.finished = time.Now()
+		refreshRun.mu.Unlock()
+		logLine("[refresh] finished k=%s results=%v", k, res)
+	}()
+	return true
+}
+
+func kindLabel(kind string) string {
+	return map[string]string{"live": "القنوات", "vod": "الأفلام", "series": "المسلسلات"}[kind]
+}
+
+// renderRefresh answers the bookmark URL immediately with the current state.
+func renderRefresh(w http.ResponseWriter, k string, kinds []string, started bool) {
+	running, _, st, fin, res := refreshRun.snapshot()
+
+	var sb strings.Builder
+	if running {
+		fmt.Fprintf(&sb, `<h1>التحديث شغال دلوقتي</h1><div class="card"><p>بدأ الساعة %s. المحتوى القديم لسه شغال لحد ما يخلص.</p>`, st.Format("15:04:05"))
+		if started {
+			sb.WriteString(`<p class="ok">✔ بدأ التحديث في الخلفية — ممكن تقفل الصفحة أو تسيبها مفتوحة.</p>`)
+		}
+		sb.WriteString(`<p class="muted">الصفحة بتتحدث لوحدها كل ٥ ثواني.</p></div>`)
+		sb.WriteString(`<p><a href="/">صفحة البرنامج</a></p>`)
+		// auto-refresh while it runs
+		fmt.Fprintf(w, `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>التحديث</title></head><body>%s</body></html>`, wrapStyle(sb.String()))
+		return
+	}
+
+	if !fin.IsZero() {
+		fmt.Fprintf(&sb, `<h1>آخر تحديث: %s</h1><div class="card"><table>`, fin.Format("15:04:05"))
+		for _, kind := range kinds {
+			msg := res[kind]
+			if msg == "" {
+				continue
+			}
+			cls := "ok"
+			if strings.HasPrefix(msg, "فشل") || strings.HasPrefix(msg, "متوقف") {
+				cls = "bad"
+			}
+			fmt.Fprintf(&sb, `<tr><td>%s</td><td class="%s">%s</td></tr>`, kindLabel(kind), cls, html.EscapeString(msg))
+		}
+		sb.WriteString(`</table><p class="muted">لو حاجة فشلت، النسخة القديمة لسه شغالة زي ما هي.</p></div><p><a href="/">صفحة البرنامج</a></p>`)
+		page(w, sb.String())
+		return
+	}
+
+	sb.WriteString(`<h1>ما فيش تحديث اتعمل لسه</h1><p><a href="/">صفحة البرنامج</a></p>`)
+	page(w, sb.String())
+}
+
+// wrapStyle gives the auto-refreshing page the same look as the rest.
+func wrapStyle(body string) string {
+	return `<style>body{font-family:-apple-system,Tahoma,sans-serif;background:#0f1115;color:#e8eaed;padding:28px;line-height:1.8}
+a{color:#7aa2ff}.card{background:#171a21;border:1px solid #242a35;border-radius:14px;padding:18px}
+.ok{color:#4ade80}.bad{color:#f87171}.muted{color:#7d8590;font-size:13px}</style>` + body
+}
+
 // handleRefresh clears cached content for one kind (or everything) without
 // touching the panel. The next catalog open does the one request.
 func handleRefresh(w http.ResponseWriter, r *http.Request) {
@@ -2084,24 +2196,8 @@ a{color:#7aa2ff}</style></head><body>
 </body></html>`)
 			return
 		}
-		res := refreshKinds(kinds)
-		var sb strings.Builder
-		sb.WriteString(`<h1>تحديث المحتوى</h1><div class="card"><table>`)
-		for _, kind := range kinds {
-			label := map[string]string{"live": "القنوات", "vod": "الأفلام", "series": "المسلسلات"}[kind]
-			msg := res[kind]
-			cls := "ok"
-			if strings.HasPrefix(msg, "فشل") || strings.HasPrefix(msg, "متوقف") {
-				cls = "bad"
-			}
-			if msg == "" {
-				msg = "ما اتنفذش"
-				cls = "bad"
-			}
-			fmt.Fprintf(&sb, `<tr><td>%s</td><td class="%s">%s</td></tr>`, label, cls, html.EscapeString(msg))
-		}
-		sb.WriteString(`</table><p class="muted">لو حاجة فشلت، النسخة القديمة لسه شغالة زي ما هي.</p></div><p><a href="/">رجوع للصفحة</a></p>`)
-		page(w, sb.String())
+		started := startRefresh(k, kinds)
+		renderRefresh(w, k, kinds, started)
 		return
 	}
 
@@ -2180,6 +2276,28 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		"cool_until":  gate.coolUntil.Format(time.RFC3339),
 		"cool_reason": gate.coolReason,
 		"recent":      append([]string{}, recent.items...),
+		"refresh_running": func() bool {
+			r, _, _, _, _ := refreshRun.snapshot()
+			return r
+		}(),
+		"refresh_started": func() string {
+			_, _, st, _, _ := refreshRun.snapshot()
+			if st.IsZero() {
+				return ""
+			}
+			return st.Format(time.RFC3339)
+		}(),
+		"refresh_results": func() map[string]string {
+			_, _, _, _, res := refreshRun.snapshot()
+			return res
+		}(),
+		"refresh_finished": func() string {
+			_, _, _, fin, _ := refreshRun.snapshot()
+			if fin.IsZero() {
+				return ""
+			}
+			return fin.Format(time.RFC3339)
+		}(),
 	})
 }
 
