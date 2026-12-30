@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	version       = "1.1.0"
+	version       = "1.2.0"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -154,6 +154,47 @@ func cacheSet(key string, v any, ttl time.Duration) {
 	if os.WriteFile(tmp, b, 0o600) == nil {
 		os.Rename(tmp, cachePath(key))
 	}
+}
+
+// clearCache deletes every cache file whose stored key starts with one of the
+// given prefixes ("" matches everything). It never touches config or the panel.
+func clearCache(prefixes []string) int {
+	dir := filepath.Join(dataDir, "cache")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		full := filepath.Join(dir, e.Name())
+		b, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		var cf cacheFile
+		if json.Unmarshal(b, &cf) != nil {
+			continue
+		}
+		for _, pre := range prefixes {
+			if strings.HasPrefix(cf.Key, pre) {
+				if os.Remove(full) == nil {
+					n++
+				}
+				break
+			}
+		}
+	}
+	return n
+}
+
+func resetIndex() {
+	idxMu.Lock()
+	defer idxMu.Unlock()
+	idx = map[string]metaIndexEntry{}
+	idxLoad = true
 }
 
 // ---------- upstream gate ----------
@@ -1117,6 +1158,13 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 
 	var sb strings.Builder
 	sb.WriteString(`<h1>IPTV لـ Stremio</h1>`)
+	if k := r.URL.Query().Get("refreshed"); k != "" {
+		label := map[string]string{"live": "القنوات المباشرة", "movies": "الأفلام", "series": "المسلسلات", "all": "كل حاجة"}[k]
+		if label == "" {
+			label = k
+		}
+		fmt.Fprintf(&sb, `<div class="card"><p class="ok">✔ اتمسح كاش %s. اقفل Stremio (Cmd+Q) وافتحه تاني، وبعدها أول ما تفتح القسم هيقرأ من السيرفر من جديد.</p></div>`, label)
+	}
 	if cooling {
 		fmt.Fprintf(&sb, `<div class="card"><p class="bad">متوقف مؤقتاً بعد خطأ من السيرفر: %s</p><p class="muted">مش هبعت أي طلب تاني لمدة %d دقيقة. ده اللي بيمنع البان.</p></div>`, html.EscapeString(reason), int(cooldown.Minutes()))
 	}
@@ -1142,6 +1190,18 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 <p><code>%s</code></p>
 <p class="muted">بعد التركيب هتلاقي صفوف IPTV Live و IPTV Movies و IPTV Series في Discover، والقنوات كمان في Live TV.</p>
 </div>`, port, manifestURL)
+
+	sb.WriteString(`<div class="card"><h2>تحديث المحتوى</h2>
+<p>لو نزلت قنوات أو أفلام أو مسلسلات جديدة على السيرفر، اضغط الزرار اللي يخصها. مش بيتبعت أي طلب للسيرفر دلوقتي — أول ما تفتح القسم هيقراه من جديد.</p>`)
+	if c.Mode == "m3u" {
+		sb.WriteString(`<form method="post" action="/refresh?k=live"><button class="ghost" type="submit">تحديث القنوات</button></form>`)
+	} else {
+		sb.WriteString(`<form method="post" action="/refresh?k=live"><button class="ghost" type="submit">تحديث القنوات المباشرة</button></form>
+<form method="post" action="/refresh?k=movies"><button class="ghost" type="submit">تحديث الأفلام</button></form>
+<form method="post" action="/refresh?k=series"><button class="ghost" type="submit">تحديث المسلسلات</button></form>`)
+	}
+	sb.WriteString(`<form method="post" action="/refresh?k=all"><button class="ghost" type="submit">تحديث كل حاجة</button></form>
+<p class="muted">بعد أي تحديث: اقفل Stremio بـCmd+Q وافتحه تاني، عشان Stremio نفسه ينسى النسخة القديمة اللي عنده.</p></div>`)
 
 	sb.WriteString(`<div class="card"><form method="post" action="/test"><button class="ghost" type="submit">اختبر الاتصال بطلب واحد</button></form>
 <form method="post" action="/reset"><button class="ghost" type="submit">تغيير البيانات</button></form>
@@ -1253,6 +1313,33 @@ func handleTest(w http.ResponseWriter, r *http.Request) {
 <div class="card"><p>حالة الحساب: `+html.EscapeString(fmt.Sprint(info["status"]))+`</p></div><p><a href="/">رجوع</a></p>`)
 }
 
+// handleRefresh clears cached content for one kind (or everything) without
+// touching the panel. The next catalog open does the one request.
+func handleRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	k := r.URL.Query().Get("k")
+	var prefixes []string
+	switch k {
+	case "live":
+		prefixes = []string{"cats:live", "live:", "m3u:"}
+	case "movies":
+		prefixes = []string{"cats:vod", "vod:"}
+	case "series":
+		prefixes = []string{"cats:series", "ser:"}
+	case "all":
+		prefixes = []string{""}
+		resetIndex()
+	default:
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	clearCache(prefixes)
+	http.Redirect(w, r, "/?refreshed="+url.QueryEscape(k), http.StatusFound)
+}
+
 func handleReset(w http.ResponseWriter, r *http.Request) {
 	os.Remove(cfgPath)
 	cfgMu.Lock()
@@ -1340,6 +1427,7 @@ func main() {
 	mux.HandleFunc("/warm", handleWarm)
 	mux.HandleFunc("/cats", handleCats)
 	mux.HandleFunc("/reset", handleReset)
+	mux.HandleFunc("/refresh", handleRefresh)
 	mux.HandleFunc("/status.json", handleStatus)
 	mux.HandleFunc("/manifest.json", addonHandler)
 	mux.HandleFunc("/catalog/", addonHandler)
