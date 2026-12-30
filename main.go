@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.7"
+	version       = "1.3.8"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -519,9 +519,21 @@ func lanIP() string {
 	return fallback
 }
 
-// guard keeps everything but /refresh off the local network. Loopback is
-// always allowed; a non-local caller only ever reaches /refresh, and that
-// still has to carry the key.
+// lanPrefix is the secret path segment that carries the addon endpoints to the
+// local network. Stremio resolves its resource URLs relative to the manifest
+// URL, so the prefix survives every request it makes.
+func lanPrefix() string {
+	key := getCfg().Key
+	if key == "" {
+		return ""
+	}
+	return "/t/" + key
+}
+
+// guard keeps the local network on a short leash. Loopback is always allowed.
+// A non-local caller may reach /refresh (which checks the key itself) and the
+// addon endpoints, but only underneath the secret /t/<key>/ prefix. The setup
+// page, /status.json, /key and everything else stay local-only.
 func guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -529,16 +541,35 @@ func guard(next http.Handler) http.Handler {
 			host = r.RemoteAddr
 		}
 		loop := host == "127.0.0.1" || host == "::1" || host == "localhost"
-		if !loop {
-			if !getCfg().LAN || r.URL.Path != "/refresh" {
-				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprint(w, "غير متاح من الشبكة")
-				return
-			}
+		if loop {
+			next.ServeHTTP(w, r)
+			return
 		}
-		next.ServeHTTP(w, r)
+		if !getCfg().LAN {
+			denyLAN(w)
+			return
+		}
+		if r.URL.Path == "/refresh" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if pre := lanPrefix(); pre != "" && strings.HasPrefix(r.URL.Path, pre+"/") {
+			r2 := new(http.Request)
+			*r2 = *r
+			u2 := *r.URL
+			u2.Path = strings.TrimPrefix(r.URL.Path, pre)
+			r2.URL = &u2
+			next.ServeHTTP(w, r2)
+			return
+		}
+		denyLAN(w)
 	})
+}
+
+func denyLAN(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	fmt.Fprint(w, "غير متاح من الشبكة")
 }
 
 func serverBase() string {
@@ -1962,11 +1993,13 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 			if ip := lanIP(); ip != "" {
 				fmt.Fprintf(&sb, `<p>رابط التحديث من الموبايل (Shortcuts → Get Contents of URL):</p>
 <p><code>http://%s:%d/refresh?key=%s&amp;k=all</code></p>
-<p class="muted">لو الـIP اتغير (بعد إعادة تشغيل الراوتر مثلاً)، افتح الصفحة دي من الماك وخد الرابط الجديد.</p>`, ip, port, html.EscapeString(key))
+<p>رابط الـAddon لـStremio على الموبايل (Addons → Install from URL):</p>
+<p><code>http://%s:%d/t/%s/manifest.json</code></p>
+<p class="muted">لو الـIP اتغير (بعد إعادة تشغيل الراوتر مثلاً)، افتح الصفحة دي من الماك وخد الروابط الجديدة.</p>`, ip, port, html.EscapeString(key), ip, port, html.EscapeString(key))
 			} else {
 				sb.WriteString(`<p class="bad">مش لاقي عنوان الشبكة. اتأكد إن الماك على الواي فاي.</p>`)
 			}
-			sb.WriteString(`<p class="bad">تحذير: أي جهاز على نفس الواي فاي ومعه المفتاح يقدر يشغّل التحديث. غيّر المفتاح لو حسيت إنه اتكشف.</p>
+			sb.WriteString(`<p class="bad">تحذير: اللي معاه الرابط اللي فيه المفتاح يقدر يشغّل التحديث، ويقدر كمان يتفرج على قنواتك من Stremio — لأن Stremio ماعندوش تسجيل دخول. غيّر المفتاح لو حسيت إنه اتكشف.</p>
 <form method="post" action="/lan"><input type="hidden" name="on" value="0"><button class="ghost" type="submit">اقفل الوصول من الشبكة</button></form>
 <p class="muted">أول مرة بعد التفعيل، الماك ممكن يسأل: "Do you want the application iptv-addon to accept incoming network connections?" — اختار Allow. لو مقفول، افتح System Settings → Network → Firewall → Options واسمح لـ iptv-addon.</p>`)
 		}
