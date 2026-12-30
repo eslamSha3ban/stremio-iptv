@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.3"
+	version       = "1.3.4"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -50,7 +50,12 @@ const (
 	fallbackGap     = 4 * time.Second
 	fallbackPause   = 60 * time.Second
 
-	autoSync    = 24 * time.Hour
+	autoSync = 24 * time.Hour
+
+	// the whole-account calls return the entire library, so they get a much
+	// longer timeout and a much larger ceiling than the small calls
+	bulkTimeout  = 90 * time.Second
+	bulkMaxBytes = 200 << 20
 	authCool    = 15 * time.Minute
 )
 
@@ -343,6 +348,60 @@ func (g *Gate) do(rawurl, action string) ([]byte, int, error) {
 	return body, resp.StatusCode, nil
 }
 
+// doBulk is the whole-account variant: long timeout, large ceiling, truncation
+// detection, and no cooldown trip — the caller decides what a failure means.
+func (g *Gate) doBulk(rawurl, action string) ([]byte, int, time.Duration, bool, error) {
+	g.mu.Lock()
+	if time.Now().Before(g.coolUntil) {
+		r := g.coolReason
+		g.mu.Unlock()
+		return nil, 0, 0, false, fmt.Errorf("addon paused after an error from your server: %s", r)
+	}
+	if d := minGap - time.Since(g.last); d > 0 {
+		time.Sleep(d)
+	}
+	g.last = time.Now()
+	g.mu.Unlock()
+
+	started := time.Now()
+	req, err := http.NewRequest("GET", rawurl, nil)
+	if err != nil {
+		return nil, 0, 0, false, err
+	}
+	req.Header.Set("User-Agent", "StremioIPTV/"+version)
+	cl := &http.Client{Timeout: bulkTimeout}
+	resp, err := cl.Do(req)
+	elapsed := time.Since(started)
+
+	g.mu.Lock()
+	g.calls++
+	g.lastCallAt = time.Now()
+	g.lastAction = action
+	g.mu.Unlock()
+
+	if err != nil {
+		msg := err.Error()
+		if ue, ok := err.(*url.Error); ok {
+			msg = ue.Op + ": " + ue.Err.Error()
+		}
+		g.mu.Lock()
+		g.lastErr = msg
+		g.mu.Unlock()
+		return nil, 0, elapsed, false, fmt.Errorf("%s", msg)
+	}
+	defer resp.Body.Close()
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, bulkMaxBytes+1))
+	elapsed = time.Since(started)
+	if rerr != nil {
+		return nil, resp.StatusCode, elapsed, false, rerr
+	}
+	truncated := int64(len(body)) > bulkMaxBytes
+	if truncated {
+		body = body[:bulkMaxBytes]
+	}
+	return body, resp.StatusCode, elapsed, truncated, nil
+}
+
 func (g *Gate) fetch(rawurl, action string) ([]byte, error) {
 	body, status, err := g.do(rawurl, action)
 	if err != nil {
@@ -377,6 +436,29 @@ func (g *Gate) fetch(rawurl, action string) ([]byte, error) {
 	g.lastErr = ""
 	g.mu.Unlock()
 	return body, nil
+}
+
+// logLine writes one diagnostic line to stdout, which is addon.log under launchd.
+func logLine(format string, args ...any) {
+	fmt.Printf("[%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
+}
+
+// snippet returns a short, credential-free view of a response body.
+func snippet(b []byte) string {
+	t := strings.Join(strings.Fields(string(b)), " ")
+	for _, m := range []string{"password=", "username="} {
+		if i := strings.Index(strings.ToLower(t), m); i >= 0 {
+			j := i + len(m)
+			for j < len(t) && t[j] != '&' && t[j] != ' ' {
+				j++
+			}
+			t = t[:i+len(m)] + "***" + t[j:]
+		}
+	}
+	if len(t) > 200 {
+		t = t[:200]
+	}
+	return t
 }
 
 func serverBase() string {
@@ -416,6 +498,18 @@ func (g *Gate) apiTry(params url.Values) ([]byte, int, error) {
 		action = "login"
 	}
 	return g.do(serverBase()+"/player_api.php?"+q.Encode(), action)
+}
+
+// apiBulk is api() for the whole-account calls.
+func (g *Gate) apiBulk(params url.Values) ([]byte, int, time.Duration, bool, error) {
+	c := getCfg()
+	q := url.Values{}
+	q.Set("username", c.User)
+	q.Set("password", c.Pass)
+	for k, v := range params {
+		q[k] = v
+	}
+	return g.doBulk(serverBase()+"/player_api.php?"+q.Encode(), params.Get("action"))
 }
 
 // noCatRefused remembers that this panel refuses the whole-account endpoints.
@@ -990,26 +1084,28 @@ func buildKindIndex(kind string) (*kindIndex, error) {
 
 	var wholeBody []byte
 	if !noCatRefused(kind) {
-		body, status, err := gate.apiTry(url.Values{"action": {action}})
+		body, status, elapsed, truncated, err := gate.apiBulk(url.Values{"action": {action}})
 		switch {
 		case err != nil:
-			if strings.Contains(err.Error(), "addon paused") {
-				return nil, err
-			}
-			gate.trip("network error: " + err.Error())
-			return nil, err
+			logLine("[bulk] kind=%s FAILED err=%q elapsed=%dms (falling back for this pass, no cooldown)", kind, err.Error(), elapsed.Milliseconds())
+		case status == 200 && truncated:
+			logLine("[bulk] kind=%s status=200 TRUNCATED at %d MB elapsed=%dms", kind, bulkMaxBytes>>20, elapsed.Milliseconds())
+		case status == 200:
+			wholeBody = body
+			logLine("[bulk] kind=%s status=200 bytes=%d elapsed=%dms", kind, len(body), elapsed.Milliseconds())
+		case status == 401 || status == 403:
+			logLine("[bulk] kind=%s status=%d AUTH body=%q", kind, status, snippet(body))
+			gate.tripAuth("السيرفر رفض الطلب (HTTP " + strconv.Itoa(status) + ")")
+			return nil, fmt.Errorf("auth refused")
 		case status == 429:
+			logLine("[bulk] kind=%s status=429 RATE LIMITED body=%q", kind, snippet(body))
 			gate.trip("server rate-limited us (HTTP 429)")
 			return nil, fmt.Errorf("rate limited")
-		case status == 403 || status == 400 || status == 401 || status == 404 || status == 501:
-			// this panel does not allow whole-account listing: fall back quietly,
-			// without putting the addon into its post-error cooldown
+		case status == 400 || status == 404 || status == 501:
+			logLine("[bulk] kind=%s status=%d UNSUPPORTED body=%q", kind, status, snippet(body))
 			markNoCat(kind)
-		case status != 200:
-			gate.trip(fmt.Sprintf("server answered HTTP %d", status))
-			return nil, fmt.Errorf("http %d", status)
 		default:
-			wholeBody = body
+			logLine("[bulk] kind=%s status=%d body=%q elapsed=%dms (falling back for this pass)", kind, status, snippet(body), elapsed.Milliseconds())
 		}
 	}
 
@@ -1041,13 +1137,12 @@ func buildKindIndex(kind string) (*kindIndex, error) {
 		if len(items) > 0 {
 			ki.Items = items
 			cacheSet("index:"+kind, ki, 720*time.Hour)
+			logLine("[bulk] kind=%s parsed items=%d", kind, len(items))
 			return ki, nil
 		}
-		if len(cats) > 0 {
-			// a whole-account call that answers empty while categories exist
-			// means the panel does not support it: stop probing it
-			markNoCat(kind)
-		}
+		// 200 but nothing usable: log it and fall back for this pass only, so the
+		// next sync tries the bulk call again instead of writing the panel off
+		logLine("[bulk] kind=%s status=200 but parsed 0 items (bytes=%d) — falling back for this pass", kind, len(wholeBody))
 	}
 
 	// Fallback: the panel refuses whole-account listing, so walk the categories
@@ -1115,6 +1210,7 @@ func buildKindIndex(kind string) (*kindIndex, error) {
 		done[c.ID] = true
 		added++
 	}
+	logLine("[fallback] kind=%s pass indexed %d categories, total %d", kind, added, len(cats))
 	ki.Partial = len(ki.Done) < len(cats)
 	ki.Built = time.Now().Unix()
 	if len(ki.Items) == 0 && !ki.Partial {
