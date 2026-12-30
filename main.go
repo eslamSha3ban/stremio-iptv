@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.4"
+	version       = "1.3.5"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -90,6 +90,7 @@ var (
 	cfg     Config
 	cfgPath string
 	dataDir string
+	lastKey string // survives a config reset, so the key never rotates silently
 )
 
 func loadConfig() {
@@ -102,6 +103,9 @@ func loadConfig() {
 		cfgMu.Lock()
 		cfg = c
 		cfgMu.Unlock()
+		if c.Key != "" {
+			lastKey = c.Key
+		}
 	}
 }
 
@@ -109,6 +113,9 @@ func saveConfig(c Config) error {
 	if c.Key == "" {
 		// keep the existing key, or mint one, so the bookmark URL survives
 		c.Key = getCfg().Key
+		if c.Key == "" {
+			c.Key = lastKey
+		}
 		if c.Key == "" {
 			if buf := make([]byte, 24); func() bool { _, err := rand.Read(buf); return err == nil }() {
 				c.Key = hex.EncodeToString(buf)
@@ -122,6 +129,9 @@ func saveConfig(c Config) error {
 	cfgMu.Lock()
 	cfg = c
 	cfgMu.Unlock()
+	if c.Key != "" {
+		lastKey = c.Key
+	}
 	return nil
 }
 
@@ -1786,6 +1796,12 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 
 	var sb strings.Builder
 	sb.WriteString(`<h1>IPTV لـ Stremio</h1>`)
+	if r.URL.Query().Get("keysaved") != "" {
+		sb.WriteString(`<div class="card"><p class="ok">✔ المفتاح اتغير. الرابط الجديد تحت — حدّث الـBookmark والـShortcut.</p></div>`)
+	}
+	if r.URL.Query().Get("keyerror") != "" {
+		sb.WriteString(`<div class="card"><p class="bad">المفتاح لازم يكون من ١٢ لـ٦٤ حرف، حروف إنجليزي أو أرقام أو - أو _ بس.</p></div>`)
+	}
 	if k := r.URL.Query().Get("refreshed"); k != "" {
 		label := map[string]string{"live": "القنوات المباشرة", "movies": "الأفلام", "series": "المسلسلات", "all": "كل حاجة"}[k]
 		if label == "" {
@@ -1842,8 +1858,15 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 <p class="muted">بعد أي تحديث: اقفل Stremio بـCmd+Q وافتحه تاني، عشان Stremio نفسه ينسى النسخة القديمة اللي عنده.</p>`)
 	if key := getCfg().Key; key != "" {
 		fmt.Fprintf(&sb, `<h2>رابط تحديث سريع</h2>
-<p>احفظ الرابط ده في Safari (Bookmarks) ودوس عليه وقت ما تحب — بيعمل تحديث كامل على طول، والصفحة بتقولك النتيجة.</p>
-<p><code>http://127.0.0.1:%d/refresh?key=%s&amp;k=all</code></p>`, port, html.EscapeString(key))
+<p>احفظ الرابط ده في Safari (Bookmarks) أو في Shortcut ودوس عليه وقت ما تحب — بيعمل تحديث كامل على طول، والصفحة بتقولك النتيجة.</p>
+<p><code>http://127.0.0.1:%d/refresh?key=%s&amp;k=all</code></p>
+<h2>المفتاح</h2>
+<p>المفتاح بيفضل زي ما هو مع كل تحديث للبرنامج. لو عايز مفتاح تحفظه بسهولة، اكتب واحد من عندك هنا.</p>
+<form method="post" action="/key">
+<input name="key" value="%s" autocomplete="off" spellcheck="false">
+<button type="submit">احفظ المفتاح</button>
+</form>
+<p class="muted">من ١٢ لـ٦٤ حرف: حروف إنجليزي أو أرقام أو - أو _. تغييره يوقف الروابط القديمة.</p>`, port, html.EscapeString(key), html.EscapeString(key))
 	}
 	sb.WriteString(`</div>`)
 
@@ -2044,8 +2067,21 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == "GET" {
 		key := r.URL.Query().Get("key")
-		if kinds == nil || key == "" || key != getCfg().Key {
+		if kinds == nil {
 			http.NotFound(w, r)
+			return
+		}
+		if key == "" || key != getCfg().Key {
+			logLine("[refresh] rejected: key did not match (given length %d, expected length %d)", len(key), len(getCfg().Key))
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>المفتاح مش مطابق</title>
+<style>body{font-family:-apple-system,Tahoma,sans-serif;background:#0f1115;color:#e8eaed;padding:40px;line-height:1.8}
+a{color:#7aa2ff}</style></head><body>
+<h1>المفتاح مش مطابق</h1>
+<p>الرابط اللي فتحته فيه مفتاح قديم. المفتاح الحالي موجود في صفحة البرنامج.</p>
+<p><a href="/">افتح صفحة البرنامج وخد الرابط الجديد</a></p>
+</body></html>`)
 			return
 		}
 		res := refreshKinds(kinds)
@@ -2087,7 +2123,40 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/?refreshed="+url.QueryEscape(k), http.StatusFound)
 }
 
+// handleSetKey lets him choose his own refresh key, so a bookmark survives
+// every update without copying a long random string again.
+func handleSetKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	r.ParseForm()
+	key := strings.TrimSpace(r.FormValue("key"))
+	ok := len(key) >= 12 && len(key) <= 64
+	for _, r2 := range key {
+		if !(r2 >= 'a' && r2 <= 'z' || r2 >= 'A' && r2 <= 'Z' || r2 >= '0' && r2 <= '9' || r2 == '-' || r2 == '_') {
+			ok = false
+			break
+		}
+	}
+	if !ok {
+		http.Redirect(w, r, "/?keyerror=1", http.StatusFound)
+		return
+	}
+	c := getCfg()
+	c.Key = key
+	if err := saveConfig(c); err != nil {
+		http.Redirect(w, r, "/?keyerror=1", http.StatusFound)
+		return
+	}
+	logLine("[refresh] key changed by the user (length %d)", len(key))
+	http.Redirect(w, r, "/?keysaved=1", http.StatusFound)
+}
+
 func handleReset(w http.ResponseWriter, r *http.Request) {
+	cfgMu.Lock()
+	lastKey = cfg.Key
+	cfgMu.Unlock()
 	os.Remove(cfgPath)
 	cfgMu.Lock()
 	cfg = Config{}
@@ -2176,6 +2245,7 @@ func main() {
 	mux.HandleFunc("/cats", handleCats)
 	mux.HandleFunc("/reset", handleReset)
 	mux.HandleFunc("/refresh", handleRefresh)
+	mux.HandleFunc("/key", handleSetKey)
 	mux.HandleFunc("/status.json", handleStatus)
 	mux.HandleFunc("/manifest.json", addonHandler)
 	mux.HandleFunc("/catalog/", addonHandler)
