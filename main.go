@@ -1203,13 +1203,35 @@ func handleSave(w http.ResponseWriter, r *http.Request) {
 
 func handleWarm(w http.ResponseWriter, r *http.Request) {
 	// three small, serialised requests — categories only
-	for _, k := range []string{"live", "vod", "series"} {
+	kinds := []string{"live", "vod", "series"}
+	if k := r.URL.Query().Get("k"); k != "" {
+		kinds = []string{k}
+	}
+	for _, k := range kinds {
 		categories(k)
 		if cooling, _ := gate.cooling(); cooling {
 			break
 		}
 	}
 	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// handleCats is a diagnostics endpoint: one small upstream call, category names only.
+func handleCats(w http.ResponseWriter, r *http.Request) {
+	k := r.URL.Query().Get("k")
+	if k == "" {
+		k = "live"
+	}
+	cats, err := categories(k)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	names := make([]string, 0, len(cats))
+	for _, c := range cats {
+		names = append(names, c.Name)
+	}
+	writeJSON(w, map[string]any{"ok": true, "kind": k, "count": len(cats), "names": names})
 }
 
 func handleTest(w http.ResponseWriter, r *http.Request) {
@@ -1294,6 +1316,7 @@ func main() {
 	mux.HandleFunc("/save", handleSave)
 	mux.HandleFunc("/test", handleTest)
 	mux.HandleFunc("/warm", handleWarm)
+	mux.HandleFunc("/cats", handleCats)
 	mux.HandleFunc("/reset", handleReset)
 	mux.HandleFunc("/status.json", handleStatus)
 	mux.HandleFunc("/manifest.json", addonHandler)
