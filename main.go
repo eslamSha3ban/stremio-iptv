@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.8"
+	version       = "1.3.9"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -1995,7 +1995,9 @@ func setupPage(w http.ResponseWriter, r *http.Request) {
 <p><code>http://%s:%d/refresh?key=%s&amp;k=all</code></p>
 <p>رابط الـAddon لـStremio على الموبايل (Addons → Install from URL):</p>
 <p><code>http://%s:%d/t/%s/manifest.json</code></p>
-<p class="muted">لو الـIP اتغير (بعد إعادة تشغيل الراوتر مثلاً)، افتح الصفحة دي من الماك وخد الروابط الجديدة.</p>`, ip, port, html.EscapeString(key), ip, port, html.EscapeString(key))
+<p>ورابط قائمة M3U لأي مشغل تاني على الموبايل:</p>
+<p><code>http://%s:%d/t/%s/playlist.m3u</code></p>
+<p class="muted">لو الـIP اتغير (بعد إعادة تشغيل الراوتر مثلاً)، افتح الصفحة دي من الماك وخد الروابط الجديدة.</p>`, ip, port, html.EscapeString(key), ip, port, html.EscapeString(key), ip, port, html.EscapeString(key))
 			} else {
 				sb.WriteString(`<p class="bad">مش لاقي عنوان الشبكة. اتأكد إن الماك على الواي فاي.</p>`)
 			}
@@ -2372,6 +2374,60 @@ func handleSetKey(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/?keysaved=1", http.StatusFound)
 }
 
+// m3uQuote wraps a value in quotes and strips anything that would break the line.
+func m3uQuote(s string) string {
+	s = strings.ReplaceAll(s, `"`, "")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	return `"` + strings.TrimSpace(s) + `"`
+}
+
+// handlePlaylist serves the whole account as a plain M3U playlist, for players
+// that only take a playlist URL. Live channels first, then movies. Series are
+// left out on purpose: each series is dozens of episodes and a flat list of
+// them is useless in a simple player.
+func handlePlaylist(w http.ResponseWriter, r *http.Request) {
+	if !configured() {
+		http.Error(w, "not configured yet", http.StatusServiceUnavailable)
+		return
+	}
+	var sb strings.Builder
+	sb.WriteString("#EXTM3U\n")
+
+	if li, err := getKindIndex("live"); err == nil {
+		for _, it := range li.idx.Items {
+			name := strings.TrimSpace(it.Name)
+			if name == "" {
+				continue
+			}
+			fmt.Fprintf(&sb, "#EXTINF:-1 tvg-name=%s tvg-logo=%s group-title=%s,%s\n%s\n",
+				m3uQuote(name), m3uQuote(it.Logo), m3uQuote(it.Cat), name, liveURL(it.ID))
+		}
+	}
+
+	if getCfg().Mode != "m3u" {
+		if li, err := getKindIndex("vod"); err == nil {
+			for _, it := range li.idx.Items {
+				name := strings.TrimSpace(it.Name)
+				if name == "" {
+					continue
+				}
+				group := it.Cat
+				if group == "" {
+					group = "Movies"
+				}
+				fmt.Fprintf(&sb, "#EXTINF:-1 tvg-name=%s tvg-logo=%s group-title=%s,%s\n%s\n",
+					m3uQuote(name), m3uQuote(it.Logo), m3uQuote(group), name, vodURL(it.ID, it.Ext))
+			}
+		}
+	}
+
+	logLine("[playlist] served, %d bytes", sb.Len())
+	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="playlist.m3u"`)
+	io.WriteString(w, sb.String())
+}
+
 // handleLAN turns local-network access on or off. It needs a restart to bind.
 func handleLAN(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
@@ -2526,6 +2582,7 @@ func main() {
 	mux.HandleFunc("/refresh", handleRefresh)
 	mux.HandleFunc("/key", handleSetKey)
 	mux.HandleFunc("/lan", handleLAN)
+	mux.HandleFunc("/playlist.m3u", handlePlaylist)
 	mux.HandleFunc("/restart", handleRestart)
 	mux.HandleFunc("/status.json", handleStatus)
 	mux.HandleFunc("/manifest.json", addonHandler)
