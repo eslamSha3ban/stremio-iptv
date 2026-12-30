@@ -1,25 +1,27 @@
 # IPTV addon for Stremio
 
 A small, self-hosted Stremio addon that turns an **Xtream Codes** IPTV panel into Stremio catalogs:
-live channels (type `tv`), movies and series.
-
-Written in Go, no dependencies, one binary.
+live channels (type `tv`), movies and series. Written in Go, no dependencies, one binary.
 
 ## Why
 
 Most IPTV addons pull the provider's entire library at startup and refresh it on a timer. That gets accounts
-temporarily banned. This one is built the other way round:
+temporarily banned. This one is the other way round:
 
 - every upstream call goes through a single serialised gate with a 1.2 s minimum gap;
 - only the category you actually open is fetched, never the whole library;
 - results are cached on disk (categories 24 h, channel/movie lists 12 h);
 - the first error, 429 or block message stops all upstream traffic for 30 minutes.
 
-## Run
+## Install (macOS)
 
-Download the zip from Releases, unzip, then right-click `Start IPTV Addon.command` → Open.
-The setup page opens at <http://127.0.0.1:7099> where you enter the panel address, username and password.
-Config and cache live in `~/Library/Application Support/StremioIPTV/`.
+Download `Stremio-IPTV-Mac.zip` from Releases, unzip, then right-click `Install IPTV Addon.command` → Open.
+That installs a launchd LaunchAgent (no sudo): starts at login, no Terminal window, restarts if it dies.
+
+- Setup page: <http://127.0.0.1:7099>
+- Data: `~/Library/Application Support/StremioIPTV/`
+- Log: `~/Library/Application Support/StremioIPTV/addon.log`
+- Uninstall: `Uninstall IPTV Addon.command`
 
 Install in Stremio with `http://127.0.0.1:7099/manifest.json`.
 
