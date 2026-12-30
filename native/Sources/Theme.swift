@@ -24,9 +24,7 @@ struct Backdrop: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.08, green: 0.08, blue: 0.19), Color(red: 0.03, green: 0.04, blue: 0.09)],
-                           startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [colors[0].opacity(0.22), .clear], center: .topTrailing, startRadius: 0, endRadius: 560)
+            Color(red: 0.047, green: 0.047, blue: 0.063)
         }
         .ignoresSafeArea()
     }

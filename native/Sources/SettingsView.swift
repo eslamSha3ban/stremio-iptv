@@ -1,10 +1,79 @@
 import SwiftUI
 
+enum SettingsPage: String, Hashable {
+    case account, appearance, content, playback, sync, advanced
+
+    var title: String {
+        switch self {
+        case .account: return L("الحساب", "Account")
+        case .appearance: return L("المظهر", "Appearance")
+        case .content: return L("المحتوى", "Content")
+        case .playback: return L("التشغيل", "Playback")
+        case .sync: return L("المزامنة", "Sync")
+        case .advanced: return L("متقدم", "Advanced")
+        }
+    }
+    var icon: String {
+        switch self {
+        case .account: return "person.crop.circle.fill"
+        case .appearance: return "paintpalette.fill"
+        case .content: return "square.stack.fill"
+        case .playback: return "play.fill"
+        case .sync: return "arrow.triangle.2.circlepath"
+        case .advanced: return "gearshape.2.fill"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .account: return Theme.accent
+        case .appearance: return .indigo
+        case .content: return .orange
+        case .playback: return .red
+        case .sync: return .green
+        case .advanced: return .gray
+        }
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var store: Store
-    #if os(macOS)
-    @EnvironmentObject var updater: Updater
-    #endif
+    @EnvironmentObject var nav: Nav
+
+    var body: some View {
+        Form {
+            Section {
+                row(.account, detail: store.account?.username ?? "")
+            }
+            Section { row(.appearance); row(.content) }
+            Section { row(.playback) }
+            Section { row(.sync) }
+            Section { row(.advanced) }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func row(_ page: SettingsPage, detail: String = "") -> some View {
+        Button { nav.go(.prefs(page)) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: page.icon)
+                    .foregroundStyle(page.color)
+                    .frame(width: 34, height: 34)
+                    .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading) {
+                    Text(page.title).foregroundStyle(.white)
+                    if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.tertiary)
+            }
+        }
+    }
+}
+
+struct SettingsPageView: View {
+    @EnvironmentObject var store: Store
+    let page: SettingsPage
     @AppStorage("lang") private var language = "ar"
     @AppStorage("autoplayNext") private var autoplay = true
     @AppStorage("refreshDays") private var refreshDays = 1
@@ -12,50 +81,88 @@ struct SettingsView: View {
     @State private var syncToken = Secrets.string("syncToken")
     @State private var tmdbKey = Secrets.string("tmdb")
     @State private var confirmLogout = false
+    @State private var email = ""
+    @State private var password = ""
+    @State private var busy = false
+    @State private var connected = Stremio.connected
 
     var body: some View {
         Form {
+            switch page {
+            case .account:
                 accountSection
-                generalSection
-                syncSection
-                trendingSection
-                #if os(macOS)
-                updateSection
-                #endif
                 Section {
-                    Button(L("مسح سجل المشاهدة", "Clear watch history")) { store.clearHistory() }
                     Button(L("تسجيل خروج", "Sign out"), role: .destructive) { confirmLogout = true }
                 }
+            case .appearance:
+                Section {
+                    Picker("Language / اللغة", selection: $language) {
+                        Text("العربية").tag("ar")
+                        Text("English").tag("en")
+                    }
+                }
+            case .content: contentSection
+            case .playback:
+                Section { Toggle(L("شغّل الحلقة التالية لوحدها", "Autoplay next episode"), isOn: $autoplay) }
+            case .sync:
+                stremioSection
+                syncSection
+            case .advanced:
+                trendingSection
+                Section { Button(L("مسح سجل المشاهدة", "Clear watch history")) { store.clearHistory() } }
             }
+        }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .frame(maxWidth: 760)
-        .task { await store.refreshInfo() }
-            .confirmationDialog(L("تسجيل خروج؟", "Sign out?"), isPresented: $confirmLogout) {
-                Button(L("خروج", "Sign out"), role: .destructive) { store.logout() }
-        }
-    }
-
-    private var accountSection: some View {
-        Section(L("الحساب", "Account")) {
-            LabeledContent(L("المستخدم", "User"), value: store.account?.username ?? "")
-            LabeledContent(L("السيرفر", "Server"), value: store.account?.server ?? "")
-            if let date = store.info.expires {
-                LabeledContent(L("الاشتراك لحد", "Expires"), value: date.formatted(date: .long, time: .omitted))
-            }
-            if !store.info.maxConnections.isEmpty {
-                LabeledContent(L("الأجهزة المتصلة", "Connections"), value: "\(store.info.active) / \(store.info.maxConnections)")
+        .task { if page == .account { await store.refreshInfo() } }
+        .confirmationDialog(L("تسجيل خروج؟", "Sign out?"), isPresented: $confirmLogout) {
+            Button(L("خروج", "Sign out"), role: .destructive) {
+                Stremio.logout()
+                store.logout()
             }
         }
     }
 
-    private var generalSection: some View {
-        Section(L("عام", "General")) {
-            Picker("Language / اللغة", selection: $language) {
-                Text("العربية").tag("ar")
-                Text("English").tag("en")
+    private var stremioSection: some View {
+        Section {
+            if connected {
+                Button(L("زامن دلوقتي", "Sync now")) { Task { await store.stremioSync(force: true) } }
+                Button(L("افصل حساب ستريمو", "Disconnect Stremio"), role: .destructive) {
+                    Stremio.logout()
+                    connected = false
+                }
+            } else {
+                TextField(L("الإيميل", "Email"), text: $email)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField(L("كلمة السر", "Password"), text: $password)
+                Button(L("دخول", "Sign in")) {
+                    busy = true
+                    Task {
+                        do {
+                            try await Stremio.login(email: email.trimmingCharacters(in: .whitespaces), password: password)
+                            password = ""
+                            connected = true
+                            await store.stremioSync(force: true)
+                        } catch {
+                            store.stremioStatus = error.localizedDescription
+                        }
+                        busy = false
+                    }
+                }
+                .disabled(busy || email.isEmpty || password.isEmpty)
             }
-            Toggle(L("شغّل الحلقة التالية لوحدها", "Autoplay next episode"), isOn: $autoplay)
+            if !store.stremioStatus.isEmpty { Text(store.stremioStatus).font(.footnote).foregroundStyle(.secondary) }
+        } header: {
+            Text(L("حساب ستريمو", "Stremio account"))
+        } footer: {
+            Text(L("للمتابعة بس. المحتوى من سيرفر IPTV بتاعك.", "Watch progress only. Content comes from your IPTV server."))
+        }
+    }
+
+    private var contentSection: some View {
+        Section {
             Picker(L("تحديث المحتوى تلقائياً", "Auto refresh content"), selection: $refreshDays) {
                 Text(L("متوقف", "Off")).tag(0)
                 Text(L("كل يوم", "Every day")).tag(1)
@@ -72,6 +179,19 @@ struct SettingsView: View {
                 }
             }
             if !store.loading.isEmpty { ProgressView() }
+        }
+    }
+
+    private var accountSection: some View {
+        Section(L("الحساب", "Account")) {
+            LabeledContent(L("المستخدم", "User"), value: store.account?.username ?? "")
+            LabeledContent(L("السيرفر", "Server"), value: store.account?.server ?? "")
+            if let date = store.info.expires {
+                LabeledContent(L("الاشتراك لحد", "Expires"), value: date.formatted(date: .long, time: .omitted))
+            }
+            if !store.info.maxConnections.isEmpty {
+                LabeledContent(L("الأجهزة المتصلة", "Connections"), value: "\(store.info.active) / \(store.info.maxConnections)")
+            }
         }
     }
 
@@ -105,18 +225,4 @@ struct SettingsView: View {
             Link(L("هات مفتاح مجاني", "Get a free key"), destination: URL(string: "https://www.themoviedb.org/settings/api")!)
         }
     }
-
-    #if os(macOS)
-    private var updateSection: some View {
-        Section(L("تحديث التطبيق", "App update")) {
-            LabeledContent(L("النسخة", "Build"), value: "\(updater.current)")
-            Button(L("دوّر على تحديث", "Check for updates")) { Task { await updater.check(manual: true) } }
-            if updater.available != nil {
-                Button(L("حدّث دلوقتي", "Update now")) { Task { await updater.install() } }
-                    .disabled(updater.busy)
-            }
-            if !updater.message.isEmpty { Text(updater.message).font(.footnote).foregroundStyle(.secondary) }
-        }
-    }
-    #endif
 }

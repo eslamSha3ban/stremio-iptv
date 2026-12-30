@@ -40,6 +40,7 @@ struct MadarApp: App {
                 .environmentObject(store)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
+                .fontDesign(.rounded)
                 #if os(macOS)
                 .frame(minWidth: 900, minHeight: 600)
                 #endif

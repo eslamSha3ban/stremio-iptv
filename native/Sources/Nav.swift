@@ -5,11 +5,13 @@ enum Route: Hashable {
     case section(Kind)
     case list(Kind, Filter)
     case details(MediaItem)
+    case grid(String, [MediaItem])
+    case prefs(SettingsPage)
 
     var isTab: Bool {
         switch self {
         case .home, .search, .settings, .discover, .library, .section: return true
-        case .list, .details: return false
+        case .list, .details, .grid, .prefs: return false
         }
     }
 
@@ -23,6 +25,8 @@ enum Route: Hashable {
         case .section(let kind): return kind.title
         case .list(_, let filter): return filter.title
         case .details(let item): return item.name
+        case .grid(let title, _): return title
+        case .prefs(let page): return page.title
         }
     }
 
@@ -36,6 +40,8 @@ enum Route: Hashable {
         case .section(let kind): return kind.icon
         case .list(let kind, _): return kind.icon
         case .details(let item): return item.kind.icon
+        case .grid: return "square.grid.2x2"
+        case .prefs(let page): return page.icon
         }
     }
 
@@ -46,6 +52,7 @@ enum Route: Hashable {
         case .settings: return Theme.settings
         case .section(let kind), .list(let kind, _): return Theme.colors(kind)
         case .details(let item): return Theme.colors(item.kind)
+        case .grid, .prefs: return Theme.home
         }
     }
 
@@ -131,7 +138,7 @@ final class Nav: ObservableObject {
         case .home: kinds = [.movie, .series]
         case .section(let kind), .list(let kind, _): kinds = [kind]
         case .details(let item): kinds = [item.kind]
-        case .search, .settings, .discover, .library: kinds = Kind.allCases
+        case .search, .settings, .discover, .library, .grid, .prefs: kinds = Kind.allCases
         }
         Task {
             if case .details = route { tick += 1 }

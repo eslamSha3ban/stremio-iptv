@@ -26,6 +26,9 @@ final class Store: ObservableObject {
     private var removed: [String: Date] = [:]
     private var cleared = Date.distantPast
     private var syncing = false
+    private var stremioBusy = false
+    private var stremioLast = Date.distantPast
+    @Published var stremioStatus = ""
     private var syncAgain = false
     private var syncTask: Task<Void, Never>?
 
@@ -196,7 +199,7 @@ final class Store: ObservableObject {
     var syncConfigured: Bool { !Secrets.string("syncToken").isEmpty }
 
     func scheduleSync(after seconds: Double = 3) {
-        guard syncConfigured else { return }
+        guard syncConfigured || Stremio.connected else { return }
         syncTask?.cancel()
         syncTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
@@ -205,6 +208,7 @@ final class Store: ObservableObject {
     }
 
     func syncNow() async {
+        await stremioSync()
         let token = Secrets.string("syncToken")
         guard account != nil, !token.isEmpty else { return }
         if syncing {
@@ -320,5 +324,96 @@ final class Store: ObservableObject {
         guard let current = playing, let index = queue.firstIndex(where: { $0.id == current.id }) else { return }
         let next = index + delta
         if queue.indices.contains(next) { playing = queue[next] }
+    }
+
+    // MARK: Stremio account (continue watching only)
+
+    private var stremioNames: (movie: String, series: String) { ("iptv:m:", "iptv:s:") }
+
+    func stremioSync(force: Bool = false) async {
+        guard account != nil, Stremio.connected, !stremioBusy else { return }
+        guard force || Date().timeIntervalSince(stremioLast) > 15 else { return }
+        stremioBusy = true
+        defer { stremioBusy = false; stremioLast = Date() }
+        do {
+            var remote: [String: [String: Any]] = [:]
+            for entry in try await Stremio.library() {
+                if let id = entry["_id"] as? String, id.hasPrefix("iptv:") { remote[id] = entry }
+            }
+            var changed = false
+            for (id, entry) in remote {
+                changed = take(id, entry) || changed
+            }
+            if changed { saveLocal() }
+
+            // newest local entry for every movie or series
+            var latest: [String: WatchProgress] = [:]
+            for saved in progress.values where saved.date > (latest[saved.item.id]?.date ?? .distantPast) {
+                latest[saved.item.id] = saved
+            }
+            var changes: [[String: Any]] = []
+            for saved in latest.values where saved.item.kind != .live {
+                let item = saved.item
+                let id = item.kind == .movie ? "iptv:m:\(item.streamID):\(item.ext)" : "iptv:s:\(item.streamID)"
+                var videoID = id
+                if let episode = saved.episodeID { videoID = "iptv:e:\(episode):\(saved.episodeExt ?? "")" }
+                var entry = remote[id] ?? [
+                    "_id": id, "name": item.name, "type": item.kind == .movie ? "movie" : "series",
+                    "poster": item.image.isEmpty ? NSNull() : item.image as Any, "posterShape": "poster",
+                    "removed": true, "temp": true, "_ctime": Stremio.string(saved.date), "behaviorHints": [String: Any](),
+                ]
+                var state = entry["state"] as? [String: Any] ?? [
+                    "timeWatched": 0, "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
+                    "watched": "", "noNotif": false,
+                ]
+                let theirs = Stremio.date(state["lastWatched"]) ?? .distantPast
+                guard saved.date.timeIntervalSince(theirs) > 1 else { continue }
+                state["timeOffset"] = saved.finished ? 0 : saved.position
+                state["duration"] = saved.duration
+                state["video_id"] = videoID
+                state["lastWatched"] = Stremio.string(saved.date)
+                entry["state"] = state
+                entry["_mtime"] = Stremio.string(Date())
+                if entry["removed"] as? Bool == true { entry["temp"] = true }
+                changes.append(entry)
+            }
+            if !changes.isEmpty { try await Stremio.put(changes) }
+            stremioStatus = L("اتزامن مع ستريمو ✓", "Synced with Stremio ✓")
+        } catch {
+            stremioStatus = error.localizedDescription
+        }
+    }
+
+    /// Copies one Stremio entry into local progress when it is newer.
+    private func take(_ id: String, _ entry: [String: Any]) -> Bool {
+        let parts = id.split(separator: ":").map(String.init)
+        guard parts.count >= 3, parts[1] == "m" || parts[1] == "s",
+              let state = entry["state"] as? [String: Any],
+              let position = (state["timeOffset"] as? NSNumber)?.intValue, position > 0,
+              let duration = (state["duration"] as? NSNumber)?.intValue, duration > 0,
+              let date = Stremio.date(state["lastWatched"]) else { return false }
+        let movie = parts[1] == "m"
+        let kind: Kind = movie ? .movie : .series
+        var key = "movie-" + parts[2]
+        var episodeID: String?
+        var episodeExt: String?
+        if !movie {
+            let video = (state["video_id"] as? String ?? "").split(separator: ":").map(String.init)
+            guard video.count >= 3, video[1] == "e" else { return false }
+            episodeID = video[2]
+            episodeExt = video.count > 3 ? video[3] : ""
+            key = "ep-" + video[2]
+        }
+        let itemID = kind.rawValue + "-" + parts[2]
+        if let mine = progress[key], mine.date >= date { return false }
+        if let gone = removed[itemID], gone >= date { return false }
+        if cleared >= date { return false }
+        let name = entry["name"] as? String ?? ""
+        let item = libraries[kind]?.items.first { $0.streamID == parts[2] } ?? MediaItem(
+            kind: kind, streamID: parts[2], name: name, image: entry["poster"] as? String ?? "",
+            categoryID: "", ext: movie && parts.count > 3 ? parts[3] : "", rating: "", added: 0)
+        progress[key] = WatchProgress(id: key, item: item, episodeID: episodeID, episodeExt: episodeExt,
+                                      title: item.name, position: position, duration: duration, date: date)
+        return true
     }
 }

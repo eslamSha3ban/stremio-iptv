@@ -73,6 +73,8 @@ struct MainView: View {
         case .library: LibraryView()
         case .search: SearchView()
         case .settings: SettingsView()
+        case .grid(_, let items): Grid2(items: items)
+        case .prefs(let page): SettingsPageView(page: page)
         case .section(let kind): SectionView(kind: kind)
         case .list(let kind, let filter): ItemGrid(kind: kind, filter: filter)
         case .details(let item): DetailsView(item: item)
@@ -80,25 +82,27 @@ struct MainView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            barButton("chevron.backward", L("رجوع", "Back"), nav.canGoBack) { nav.back() }
-                .keyboardShortcut("[", modifiers: .command)
-            barButton("chevron.forward", L("قدّام", "Forward"), nav.canGoForward) { nav.forward() }
-                .keyboardShortcut("]", modifiers: .command)
-            Spacer(minLength: 4)
-            #if os(macOS)
-            tabBar
-            Spacer(minLength: 4)
-            Button("") { nav.go(.search) }
-                .keyboardShortcut("f", modifiers: .command)
-                .frame(width: 0, height: 0).opacity(0)
-            #else
-            Text(nav.route.title).font(.headline).lineLimit(1)
-            Spacer(minLength: 4)
-            barButton("magnifyingglass", L("بحث", "Search"), true) { nav.go(.search) }
-            #endif
-            refreshButton
-                .keyboardShortcut("r", modifiers: .command)
+        ZStack {
+            Text(nav.route.title).font(.headline).lineLimit(1).padding(.horizontal, 100)
+            HStack(spacing: 10) {
+                if nav.canGoBack && !nav.route.isTab {
+                    barButton("chevron.backward", L("رجوع", "Back"), true) { nav.back() }
+                } else {
+                    Image(systemName: "sparkle").font(.title2.bold()).foregroundStyle(Theme.accent)
+                        .frame(width: 40, height: 40).glass(Circle())
+                }
+                Spacer()
+                Button { nav.go(.settings) } label: {
+                    Text(String((store.account?.username ?? "M").prefix(1)).uppercased())
+                        .font(.headline)
+                        .frame(width: 32, height: 32)
+                        .background(Theme.accent, in: Circle())
+                        .padding(3)
+                        .glass(Circle(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                barButton("magnifyingglass", L("بحث", "Search"), true) { nav.go(.search) }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -194,16 +198,16 @@ struct ContinueCard: View {
     let saved: WatchProgress
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(spacing: 8) {
             Color.white.opacity(0.06)
-                .frame(width: 210, height: 118)
+                .frame(width: 124, height: 185)
                 .overlay { RemoteImage(url: saved.item.image, placeholder: saved.item.kind.icon) }
-                .overlay { Image(systemName: "play.fill").font(.title2).padding(14).glass(Circle()) }
+                .overlay(alignment: .bottom) {
+                    ProgressView(value: saved.fraction).tint(.white).padding(8)
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            ProgressView(value: saved.fraction)
-                .tint(Theme.colors(saved.item.kind)[0])
             Text(saved.title).font(.caption).lineLimit(1)
         }
-        .frame(width: 210)
+        .frame(width: 124)
     }
 }
