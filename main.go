@@ -234,7 +234,7 @@ func (g *Gate) fetch(rawurl, action string) ([]byte, error) {
 	if resp.StatusCode != 200 {
 		reason := fmt.Sprintf("server answered HTTP %d", resp.StatusCode)
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			reason = "server refused the login (HTTP " + strconv.Itoa(resp.StatusCode) + ") — check username/password"
+			reason = "السيرفر رفض الطلب (HTTP " + strconv.Itoa(resp.StatusCode) + "). اتأكد من اليوزر والباسورد، ولو شغال على VPN جرّب من غيره"
 		}
 		if resp.StatusCode == 429 {
 			reason = "server rate-limited us (HTTP 429)"
