@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	version       = "1.0.0"
+	version       = "1.1.0"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -667,6 +667,7 @@ func manifest() map[string]any {
 
 	catalogs := []any{
 		mkCatalog("tv", "iptv-live", "IPTV Live", "live"),
+		mkCatalog("channel", "iptv-live-ch", "IPTV Live", "live"),
 	}
 	if getCfg().Mode != "m3u" {
 		catalogs = append(catalogs,
@@ -679,7 +680,7 @@ func manifest() map[string]any {
 		"version":     version,
 		"name":        "IPTV",
 		"description": "قنواتك وأفلامك ومسلسلاتك من سيرفر IPTV بتاعك جوه Stremio.",
-		"types":       []string{"tv", "movie", "series"},
+		"types":       []string{"tv", "channel", "movie", "series"},
 		"resources":   []string{"catalog", "meta", "stream"},
 		"idPrefixes":  []string{"iptv:"},
 		"catalogs":    catalogs,
@@ -700,7 +701,7 @@ func metaPreview(id, typ, name, poster, desc, group string) map[string]any {
 		"poster":      poster,
 		"description": desc,
 	}
-	if typ == "tv" {
+	if typ == "tv" || typ == "channel" {
 		m["posterShape"] = "square"
 		m["logo"] = poster
 		m["behaviorHints"] = map[string]any{"isLive": true}
@@ -732,7 +733,7 @@ func catalogMetas(typ, genre string, skip int) ([]map[string]any, error) {
 		return paginate(out, skip), nil
 	}
 
-	kind := map[string]string{"tv": "live", "movie": "vod", "series": "series"}[typ]
+	kind := map[string]string{"tv": "live", "channel": "live", "movie": "vod", "series": "series"}[typ]
 	cats, err := categories(kind)
 	if err != nil {
 		return nil, err
@@ -867,6 +868,14 @@ func metaObject(typ, id string) (map[string]any, error) {
 		}
 	}
 	m := metaPreview(id, typ, name, e.Logo, e.Desc, e.Group)
+	if typ == "channel" {
+		// Stremio's channel type plays its videos, so the channel itself is the single video.
+		m["videos"] = []any{map[string]any{
+			"id":       id,
+			"title":    "Live",
+			"released": time.Now().UTC().Format(time.RFC3339),
+		}}
+	}
 	return m, nil
 }
 
@@ -1299,11 +1308,24 @@ func main() {
 		}
 	}
 
-	for i := 0; i < 20; i++ {
+	fixedPort := os.Getenv("IPTV_PORT") != ""
+	for i := 0; ; i++ {
 		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
 			ln.Close()
 			break
+		}
+		if fixedPort {
+			// the addon URL in Stremio points at this exact port: wait for it, never move
+			if i == 0 {
+				fmt.Printf("المنفذ %d مشغول، بستنى يتفضى…\n", port)
+			}
+			if i >= 15 {
+				fmt.Printf("المنفذ %d لسه مشغول بعد 30 ثانية. في نسخة تانية شغالة؟\n", port)
+				os.Exit(1)
+			}
+			time.Sleep(2 * time.Second)
+			continue
 		}
 		if i == 0 {
 			fmt.Printf("المنفذ %d مشغول، بجرب غيره…\n", port)
@@ -1331,7 +1353,7 @@ func main() {
 	fmt.Printf("البيانات محفوظة في: %s\n\n", dataDir)
 	fmt.Printf("سيب النافذة دي مفتوحة. اقفلها لما تخلص.\n\n")
 
-	if !configured() {
+	if !configured() && os.Getenv("IPTV_NO_OPEN") == "" {
 		go func() { time.Sleep(300 * time.Millisecond); openBrowser(u) }()
 	}
 
