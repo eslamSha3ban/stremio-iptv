@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	version       = "1.3.10"
+	version       = "1.3.11"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -2382,10 +2382,70 @@ func m3uQuote(s string) string {
 	return `"` + strings.TrimSpace(s) + `"`
 }
 
+// emitPlaylistKind writes one kind (live or vod) in the panel's own category
+// order, so a player that builds its groups in first-seen order shows the same
+// order as the setup page and the Stremio catalogs. Categories the panel lists
+// come first; anything left over (a category the panel no longer lists) goes at
+// the end, alphabetically.
+func emitPlaylistKind(sb *strings.Builder, kind string, urlFor func(indexItem) string, fallbackGroup string) {
+	li, err := getKindIndex(kind)
+	if err != nil {
+		logLine("[playlist] kind=%s skipped: %v", kind, err)
+		return
+	}
+	byCat := map[string][]indexItem{}
+	for _, it := range li.idx.Items {
+		byCat[it.Cat] = append(byCat[it.Cat], it)
+	}
+
+	var order []string
+	if cats, err := categories(kind); err == nil {
+		for _, c := range cats {
+			order = append(order, c.Name)
+		}
+	}
+
+	seen := map[string]bool{}
+	emit := func(group string) {
+		items := byCat[group]
+		if len(items) == 0 {
+			return
+		}
+		if group == "" {
+			group = fallbackGroup
+		}
+		for _, it := range items {
+			name := strings.TrimSpace(it.Name)
+			if name == "" {
+				continue
+			}
+			fmt.Fprintf(sb, "#EXTINF:-1 tvg-id=%s tvg-name=%s tvg-logo=%s group-title=%s,%s\n#EXTGRP:%s\n%s\n",
+				m3uQuote(""), m3uQuote(name), m3uQuote(it.Logo), m3uQuote(group), name, group, urlFor(it))
+		}
+	}
+	for _, name := range order {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		emit(name)
+	}
+	var rest []string
+	for name := range byCat {
+		if !seen[name] {
+			rest = append(rest, name)
+		}
+	}
+	sort.Strings(rest)
+	for _, name := range rest {
+		emit(name)
+	}
+}
+
 // handlePlaylist serves the whole account as a plain M3U playlist, for players
-// that only take a playlist URL. Live channels first, then movies. Series are
-// left out on purpose: each series is dozens of episodes and a flat list of
-// them is useless in a simple player.
+// that only take a playlist URL: live channels first, then movies, each in the
+// panel's category order. Series are left out on purpose — each series is dozens
+// of episodes and a flat list of them is useless in a simple player.
 func handlePlaylist(w http.ResponseWriter, r *http.Request) {
 	if !configured() {
 		http.Error(w, "not configured yet", http.StatusServiceUnavailable)
@@ -2394,36 +2454,10 @@ func handlePlaylist(w http.ResponseWriter, r *http.Request) {
 	var sb strings.Builder
 	sb.WriteString("#EXTM3U\n")
 
-	if li, err := getKindIndex("live"); err == nil {
-		for _, it := range li.idx.Items {
-			name := strings.TrimSpace(it.Name)
-			if name == "" {
-				continue
-			}
-			group := it.Cat
-			if group == "" {
-				group = "Live"
-			}
-			fmt.Fprintf(&sb, "#EXTINF:-1 tvg-id=%s tvg-name=%s tvg-logo=%s group-title=%s,%s\n#EXTGRP:%s\n%s\n",
-				m3uQuote(""), m3uQuote(name), m3uQuote(it.Logo), m3uQuote(group), name, group, liveURL(it.ID))
-		}
-	}
+	emitPlaylistKind(&sb, "live", func(it indexItem) string { return liveURL(it.ID) }, "Live")
 
 	if getCfg().Mode != "m3u" {
-		if li, err := getKindIndex("vod"); err == nil {
-			for _, it := range li.idx.Items {
-				name := strings.TrimSpace(it.Name)
-				if name == "" {
-					continue
-				}
-				group := it.Cat
-				if group == "" {
-					group = "Movies"
-				}
-				fmt.Fprintf(&sb, "#EXTINF:-1 tvg-id=%s tvg-name=%s tvg-logo=%s group-title=%s,%s\n#EXTGRP:%s\n%s\n",
-					m3uQuote(""), m3uQuote(name), m3uQuote(it.Logo), m3uQuote(group), name, group, vodURL(it.ID, it.Ext))
-			}
-		}
+		emitPlaylistKind(&sb, "vod", func(it indexItem) string { return vodURL(it.ID, it.Ext) }, "Movies")
 	}
 
 	logLine("[playlist] served, %d bytes", sb.Len())
