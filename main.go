@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	version       = "1.2.0"
+	version       = "1.3.0"
 	defaultPort   = 7099
 	minGap        = 1200 * time.Millisecond // minimum gap between upstream calls
 	httpTimeout   = 25 * time.Second
@@ -232,12 +232,15 @@ func (g *Gate) trip(reason string) {
 	g.lastErr = reason
 }
 
-func (g *Gate) fetch(rawurl, action string) ([]byte, error) {
+// do performs one upstream GET through the gate. It records what happened but
+// never trips the cooldown, so a caller can decide whether a refusal is a
+// policy answer (fall back) or a real problem (stop everything).
+func (g *Gate) do(rawurl, action string) ([]byte, int, error) {
 	g.mu.Lock()
 	if time.Now().Before(g.coolUntil) {
 		r := g.coolReason
 		g.mu.Unlock()
-		return nil, fmt.Errorf("addon paused after an error from your server: %s", r)
+		return nil, 0, fmt.Errorf("addon paused after an error from your server: %s", r)
 	}
 	if d := minGap - time.Since(g.last); d > 0 {
 		time.Sleep(d)
@@ -247,37 +250,55 @@ func (g *Gate) fetch(rawurl, action string) ([]byte, error) {
 
 	req, err := http.NewRequest("GET", rawurl, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("User-Agent", "StremioIPTV/"+version)
 	cl := &http.Client{Timeout: httpTimeout}
 	resp, err := cl.Do(req)
 
+	if err != nil {
+		// never let the request URL (it carries the username and password) reach
+		// a log, the status page or the setup page
+		msg := err.Error()
+		if ue, ok := err.(*url.Error); ok {
+			msg = ue.Op + ": " + ue.Err.Error()
+		}
+		g.mu.Lock()
+		g.calls++
+		g.lastCallAt = time.Now()
+		g.lastAction = action
+		g.lastErr = msg
+		g.mu.Unlock()
+		return nil, 0, fmt.Errorf("%s", msg)
+	}
+
 	g.mu.Lock()
 	g.calls++
 	g.lastCallAt = time.Now()
 	g.lastAction = action
-	if err != nil {
-		g.lastErr = err.Error()
-	}
 	g.mu.Unlock()
-
-	if err != nil {
-		g.trip("network error: " + err.Error())
-		return nil, err
-	}
 	defer resp.Body.Close()
 	body, rerr := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if rerr != nil {
-		g.trip("read error: " + rerr.Error())
-		return nil, rerr
+		return nil, resp.StatusCode, rerr
 	}
-	if resp.StatusCode != 200 {
-		reason := fmt.Sprintf("server answered HTTP %d", resp.StatusCode)
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			reason = "السيرفر رفض الطلب (HTTP " + strconv.Itoa(resp.StatusCode) + "). اتأكد من اليوزر والباسورد، ولو شغال على VPN جرّب من غيره"
+	return body, resp.StatusCode, nil
+}
+
+func (g *Gate) fetch(rawurl, action string) ([]byte, error) {
+	body, status, err := g.do(rawurl, action)
+	if err != nil {
+		if !strings.Contains(err.Error(), "addon paused") {
+			g.trip("network error: " + err.Error())
 		}
-		if resp.StatusCode == 429 {
+		return nil, err
+	}
+	if status != 200 {
+		reason := fmt.Sprintf("server answered HTTP %d", status)
+		if status == 401 || status == 403 {
+			reason = "السيرفر رفض الطلب (HTTP " + strconv.Itoa(status) + "). اتأكد من اليوزر والباسورد، ولو شغال على VPN جرّب من غيره"
+		}
+		if status == 429 {
 			reason = "server rate-limited us (HTTP 429)"
 		}
 		g.trip(reason)
@@ -319,6 +340,32 @@ func (g *Gate) api(params url.Values) ([]byte, error) {
 		action = "login"
 	}
 	return g.fetch(serverBase()+"/player_api.php?"+q.Encode(), action)
+}
+
+// apiTry is api() without the cooldown trip, for capability probes.
+func (g *Gate) apiTry(params url.Values) ([]byte, int, error) {
+	c := getCfg()
+	q := url.Values{}
+	q.Set("username", c.User)
+	q.Set("password", c.Pass)
+	for k, v := range params {
+		q[k] = v
+	}
+	action := params.Get("action")
+	if action == "" {
+		action = "login"
+	}
+	return g.do(serverBase()+"/player_api.php?"+q.Encode(), action)
+}
+
+// noCatRefused remembers that this panel refuses the whole-account endpoints.
+func noCatRefused(kind string) bool {
+	var v bool
+	return cacheGet("nocat:"+kind, 720*time.Hour, &v) && v
+}
+
+func markNoCat(kind string) {
+	cacheSet("nocat:"+kind, true, 720*time.Hour)
 }
 
 // loginInfo does exactly one upstream call and remembers the account info.
@@ -696,13 +743,12 @@ func manifest() map[string]any {
 
 	mkCatalog := func(typ, id, name, kind string) map[string]any {
 		c := map[string]any{"type": typ, "id": id, "name": name}
+		extra := []any{}
 		if g := genres(kind); len(g) > 0 {
-			c["extra"] = []any{map[string]any{"name": "genre", "options": g}}
-		} else {
-			c["extra"] = []any{map[string]any{"name": "skip"}}
+			extra = append(extra, map[string]any{"name": "genre", "isRequired": false, "options": g})
 		}
-		c["extraSupported"] = []string{"genre", "skip"}
-		c["extraRequired"] = []string{}
+		extra = append(extra, map[string]any{"name": "search", "isRequired": false}, map[string]any{"name": "skip"})
+		c["extra"] = extra
 		return c
 	}
 
@@ -753,82 +799,343 @@ func metaPreview(id, typ, name, poster, desc, group string) map[string]any {
 	return m
 }
 
-// catalogMetas builds the item list for one catalog page.
-func catalogMetas(typ, genre string, skip int) ([]map[string]any, error) {
-	c := getCfg()
+// ---------- content index ----------
+// Xtream's whole-account endpoints (get_live_streams / get_vod_streams /
+// get_series with no category_id) return every item with its category_id in a
+// single response, so the index costs one request per kind instead of one per
+// category. Per-category fetching stays as a fallback for panels that refuse
+// the whole-account call.
 
-	if c.Mode == "m3u" {
-		entries, err := m3uPlaylist()
-		if err != nil {
-			return nil, err
+type indexItem struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Logo string `json:"logo"`
+	Cat  string `json:"cat"`
+	Ext  string `json:"ext,omitempty"`
+	Plot string `json:"plot,omitempty"`
+}
+
+type kindIndex struct {
+	Kind  string      `json:"kind"`
+	Built int64       `json:"built"`
+	Items []indexItem `json:"items"`
+}
+
+type loadedIndex struct {
+	idx  *kindIndex
+	norm []string
+}
+
+const indexMaxAge = 3 * time.Hour
+
+var (
+	kiMu      sync.Mutex
+	kiMem     = map[string]*loadedIndex{}
+	kiRefresh = map[string]bool{}
+)
+
+var arReplacer = strings.NewReplacer(
+	"أ", "ا", "إ", "ا", "آ", "ا", "ٱ", "ا",
+	"ة", "ه", "ى", "ي", "ئ", "ي", "ؤ", "و",
+)
+
+// normalizeName folds Arabic letter variants, drops diacritics and tatweel and
+// case-folds latin, so a search for "بيت" also finds "بَيْت" and "أفلام" finds "افلام".
+func normalizeName(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = arReplacer.Replace(s)
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 0x064B && r <= 0x065F: // harakat
+			continue
+		case r == 0x0670: // superscript alef
+			continue
+		case r == 0x0640: // tatweel
+			continue
 		}
-		var out []map[string]any
-		for i, e := range entries {
-			if genre != "" && e.Group != genre {
-				continue
-			}
-			id := "iptv:x:" + strconv.Itoa(i)
-			idxPut(id, metaIndexEntry{Name: e.Name, Logo: e.Logo, Group: e.Group})
-			out = append(out, metaPreview(id, "tv", e.Name, e.Logo, "", e.Group))
-		}
-		return paginate(out, skip), nil
+		b.WriteRune(r)
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+func kindFor(typ string) string {
+	switch typ {
+	case "movie":
+		return "vod"
+	case "series":
+		return "series"
+	default:
+		return "live"
+	}
+}
+
+func makeLoaded(ki *kindIndex) *loadedIndex {
+	li := &loadedIndex{idx: ki, norm: make([]string, len(ki.Items))}
+	for i, it := range ki.Items {
+		li.norm[i] = normalizeName(it.Name)
+	}
+	return li
+}
+
+func buildKindIndex(kind string) (*kindIndex, error) {
+	cats, _ := categories(kind) // cached 24 h; only needed for category names
+	catName := map[string]string{}
+	for _, c := range cats {
+		catName[c.ID] = c.Name
 	}
 
-	kind := map[string]string{"tv": "live", "channel": "live", "movie": "vod", "series": "series"}[typ]
-	cats, err := categories(kind)
+	ki := &kindIndex{Kind: kind, Built: time.Now().Unix()}
+	action := map[string]string{"live": "get_live_streams", "vod": "get_vod_streams", "series": "get_series"}[kind]
+
+	var wholeBody []byte
+	if !noCatRefused(kind) {
+		body, status, err := gate.apiTry(url.Values{"action": {action}})
+		switch {
+		case err != nil:
+			if strings.Contains(err.Error(), "addon paused") {
+				return nil, err
+			}
+			gate.trip("network error: " + err.Error())
+			return nil, err
+		case status == 429:
+			gate.trip("server rate-limited us (HTTP 429)")
+			return nil, fmt.Errorf("rate limited")
+		case status == 403 || status == 400 || status == 401 || status == 404 || status == 501:
+			// this panel does not allow whole-account listing: fall back quietly,
+			// without putting the addon into its post-error cooldown
+			markNoCat(kind)
+		case status != 200:
+			gate.trip(fmt.Sprintf("server answered HTTP %d", status))
+			return nil, fmt.Errorf("http %d", status)
+		default:
+			wholeBody = body
+		}
+	}
+
+	if wholeBody != nil {
+		var items []indexItem
+		switch kind {
+		case "live":
+			var raw []LiveStream
+			if json.Unmarshal(wholeBody, &raw) == nil {
+				for _, x := range raw {
+					items = append(items, indexItem{ID: string(x.StreamID), Name: x.Name, Logo: x.Icon, Cat: catName[string(x.CategoryID)]})
+				}
+			}
+		case "vod":
+			var raw []VodStream
+			if json.Unmarshal(wholeBody, &raw) == nil {
+				for _, x := range raw {
+					items = append(items, indexItem{ID: string(x.StreamID), Name: x.Name, Logo: x.Icon, Cat: catName[string(x.CatID)], Ext: x.Ext, Plot: x.Plot})
+				}
+			}
+		case "series":
+			var raw []SeriesItem
+			if json.Unmarshal(wholeBody, &raw) == nil {
+				for _, x := range raw {
+					items = append(items, indexItem{ID: string(x.SeriesID), Name: x.Name, Logo: x.Cover, Cat: catName[string(x.CatID)], Plot: x.Plot})
+				}
+			}
+		}
+		if len(items) > 0 {
+			ki.Items = items
+			cacheSet("index:"+kind, ki, 720*time.Hour)
+			return ki, nil
+		}
+	}
+
+	// Fallback: the panel refused the whole-account call, so walk the categories.
+	for _, c := range cats {
+		if cooling, _ := gate.cooling(); cooling {
+			break
+		}
+		switch kind {
+		case "live":
+			list, err := liveStreams(c.ID)
+			if err != nil {
+				continue
+			}
+			for _, x := range list {
+				ki.Items = append(ki.Items, indexItem{ID: string(x.StreamID), Name: x.Name, Logo: x.Icon, Cat: c.Name})
+			}
+		case "vod":
+			list, err := vodStreams(c.ID)
+			if err != nil {
+				continue
+			}
+			for _, x := range list {
+				ki.Items = append(ki.Items, indexItem{ID: string(x.StreamID), Name: x.Name, Logo: x.Icon, Cat: c.Name, Ext: x.Ext, Plot: x.Plot})
+			}
+		case "series":
+			list, err := seriesList(c.ID)
+			if err != nil {
+				continue
+			}
+			for _, x := range list {
+				ki.Items = append(ki.Items, indexItem{ID: string(x.SeriesID), Name: x.Name, Logo: x.Cover, Cat: c.Name, Plot: x.Plot})
+			}
+		}
+	}
+	if len(ki.Items) == 0 {
+		return nil, fmt.Errorf("no items came back from the panel")
+	}
+	cacheSet("index:"+kind, ki, 720*time.Hour)
+	return ki, nil
+}
+
+func getKindIndex(kind string) (*loadedIndex, error) {
+	kiMu.Lock()
+	if li, ok := kiMem[kind]; ok {
+		built := li.idx.Built
+		kiMu.Unlock()
+		maybeRefreshIndex(kind, built)
+		return li, nil
+	}
+	kiMu.Unlock()
+
+	var ki kindIndex
+	if cacheGet("index:"+kind, 720*time.Hour, &ki) && len(ki.Items) > 0 {
+		li := makeLoaded(&ki)
+		kiMu.Lock()
+		kiMem[kind] = li
+		kiMu.Unlock()
+		maybeRefreshIndex(kind, ki.Built)
+		return li, nil
+	}
+
+	fresh, err := buildKindIndex(kind)
 	if err != nil {
 		return nil, err
 	}
-	if len(cats) == 0 {
-		return nil, nil
+	li := makeLoaded(fresh)
+	kiMu.Lock()
+	kiMem[kind] = li
+	kiMu.Unlock()
+	return li, nil
+}
+
+// maybeRefreshIndex refreshes in the background once the index is older than
+// three hours. A failed refresh keeps the stale copy serving.
+func maybeRefreshIndex(kind string, built int64) {
+	if time.Since(time.Unix(built, 0)) < indexMaxAge {
+		return
 	}
-	catID, catName := cats[0].ID, cats[0].Name
-	if genre != "" {
-		found := false
-		for _, ct := range cats {
-			if strings.EqualFold(ct.Name, genre) {
-				catID, catName, found = ct.ID, ct.Name, true
+	kiMu.Lock()
+	if kiRefresh[kind] {
+		kiMu.Unlock()
+		return
+	}
+	kiRefresh[kind] = true
+	kiMu.Unlock()
+	go func() {
+		defer func() {
+			kiMu.Lock()
+			delete(kiRefresh, kind)
+			kiMu.Unlock()
+		}()
+		fresh, err := buildKindIndex(kind)
+		if err != nil {
+			return
+		}
+		li := makeLoaded(fresh)
+		kiMu.Lock()
+		kiMem[kind] = li
+		kiMu.Unlock()
+	}()
+}
+
+func resetKindIndex(kinds ...string) {
+	kiMu.Lock()
+	defer kiMu.Unlock()
+	if len(kinds) == 0 {
+		kiMem = map[string]*loadedIndex{}
+		return
+	}
+	for _, k := range kinds {
+		delete(kiMem, k)
+	}
+}
+
+func searchIndex(li *loadedIndex, query string) []indexItem {
+	nq := normalizeName(query)
+	if nq == "" {
+		return nil
+	}
+	toks := strings.Fields(nq)
+	var prefix, contains []int
+	for i, n := range li.norm {
+		ok := true
+		for _, t := range toks {
+			if !strings.Contains(n, t) {
+				ok = false
 				break
 			}
 		}
-		if !found {
-			return nil, nil
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(n, toks[0]) {
+			prefix = append(prefix, i)
+		} else {
+			contains = append(contains, i)
+		}
+	}
+	hits := append(prefix, contains...)
+	if len(hits) > 300 {
+		hits = hits[:300]
+	}
+	out := make([]indexItem, 0, len(hits))
+	for _, i := range hits {
+		out = append(out, li.idx.Items[i])
+	}
+	return out
+}
+
+func metaFromIndex(typ string, it indexItem) map[string]any {
+	var id string
+	switch kindFor(typ) {
+	case "live":
+		id = "iptv:l:" + it.ID
+	case "vod":
+		id = "iptv:m:" + it.ID + ":" + it.Ext
+	default:
+		id = "iptv:s:" + it.ID
+	}
+	idxPut(id, metaIndexEntry{Name: it.Name, Logo: it.Logo, Desc: it.Plot, Group: it.Cat})
+	return metaPreview(id, typ, it.Name, it.Logo, it.Plot, it.Cat)
+}
+
+// catalogMetas answers a catalog page: a genre filter, or a full search across
+// the whole kind when Stremio passes a search query. Both come from the local
+// index, so neither costs a panel request.
+func catalogMetas(typ, genre, search string, skip int) ([]map[string]any, error) {
+	kind := kindFor(typ)
+	li, err := getKindIndex(kind)
+	if err != nil {
+		return nil, err
+	}
+
+	var picked []indexItem
+	if q := strings.TrimSpace(search); q != "" {
+		picked = searchIndex(li, q)
+	} else {
+		genreName := genre
+		if genreName == "" {
+			if cats, err := categories(kind); err == nil && len(cats) > 0 {
+				genreName = cats[0].Name
+			}
+		}
+		for _, it := range li.idx.Items {
+			if genreName == "" || strings.EqualFold(it.Cat, genreName) {
+				picked = append(picked, it)
+			}
 		}
 	}
 
-	var out []map[string]any
-	switch kind {
-	case "live":
-		list, err := liveStreams(catID)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range list {
-			id := "iptv:l:" + string(s.StreamID)
-			idxPut(id, metaIndexEntry{Name: s.Name, Logo: s.Icon, Group: catName})
-			out = append(out, metaPreview(id, "tv", s.Name, s.Icon, "", catName))
-		}
-	case "vod":
-		list, err := vodStreams(catID)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range list {
-			id := "iptv:m:" + string(s.StreamID) + ":" + s.Ext
-			desc := s.Plot
-			idxPut(id, metaIndexEntry{Name: s.Name, Logo: s.Icon, Desc: desc, Group: catName})
-			out = append(out, metaPreview(id, "movie", s.Name, s.Icon, desc, catName))
-		}
-	case "series":
-		list, err := seriesList(catID)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range list {
-			id := "iptv:s:" + string(s.SeriesID)
-			idxPut(id, metaIndexEntry{Name: s.Name, Logo: s.Cover, Desc: s.Plot, Group: catName})
-			out = append(out, metaPreview(id, "series", s.Name, s.Cover, s.Plot, catName))
-		}
+	out := make([]map[string]any, 0, len(picked))
+	for _, it := range picked {
+		out = append(out, metaFromIndex(typ, it))
 	}
 	idxFlush()
 	return paginate(out, skip), nil
@@ -982,22 +1289,23 @@ func writeJSON(w http.ResponseWriter, v any) {
 	enc.Encode(v)
 }
 
-func splitExtra(extra string) (string, int) {
-	genre, skip := "", 0
+func splitExtra(extra string) (string, string, int) {
+	genre, search, skip := "", "", 0
 	if extra == "" {
-		return genre, skip
+		return genre, search, skip
 	}
 	vals, err := url.ParseQuery(extra)
 	if err != nil {
-		return genre, skip
+		return genre, search, skip
 	}
 	genre = vals.Get("genre")
+	search = vals.Get("search")
 	if s := vals.Get("skip"); s != "" {
 		if n, err := strconv.Atoi(s); err == nil {
 			skip = n
 		}
 	}
-	return genre, skip
+	return genre, search, skip
 }
 
 func addonHandler(w http.ResponseWriter, r *http.Request) {
@@ -1029,17 +1337,17 @@ func addonHandler(w http.ResponseWriter, r *http.Request) {
 		if len(parts) == 3 {
 			extra = parts[2]
 		}
-		genre, skip := splitExtra(extra)
-		metas, err := catalogMetas(typ, genre, skip)
+		genre, search, skip := splitExtra(extra)
+		metas, err := catalogMetas(typ, genre, search, skip)
 		if err != nil {
-			writeJSON(w, map[string]any{"metas": []any{}})
+			writeJSON(w, map[string]any{"metas": []any{}, "cacheMaxAge": 3600})
 			return
 		}
 		if metas == nil {
 			metas = []map[string]any{}
 		}
 		_ = catID
-		writeJSON(w, map[string]any{"metas": metas})
+		writeJSON(w, map[string]any{"metas": metas, "cacheMaxAge": 3600})
 		return
 	}
 
@@ -1324,14 +1632,18 @@ func handleRefresh(w http.ResponseWriter, r *http.Request) {
 	var prefixes []string
 	switch k {
 	case "live":
-		prefixes = []string{"cats:live", "live:", "m3u:"}
+		prefixes = []string{"cats:live", "live:", "index:live", "m3u:"}
+		resetKindIndex("live")
 	case "movies":
-		prefixes = []string{"cats:vod", "vod:"}
+		prefixes = []string{"cats:vod", "vod:", "index:vod"}
+		resetKindIndex("vod")
 	case "series":
-		prefixes = []string{"cats:series", "ser:"}
+		prefixes = []string{"cats:series", "ser:", "index:series"}
+		resetKindIndex("series")
 	case "all":
 		prefixes = []string{""}
 		resetIndex()
+		resetKindIndex()
 	default:
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
