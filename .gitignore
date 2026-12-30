@@ -1,0 +1,5 @@
+ios/build/
+ios/server/web/
+ios/server/main.go
+ios/Madar.xcodeproj/
+ios/Info.plist

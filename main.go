@@ -2569,6 +2569,12 @@ func openBrowser(u string) {
 	}
 }
 
+// hooks used by the iPhone app (ios/server); the desktop addon leaves them as is
+var (
+	extraRoutes func(*http.ServeMux)
+	serveHTTP   = http.ListenAndServe
+)
+
 func main() {
 	d, err := os.UserConfigDir()
 	if err != nil || d == "" {
@@ -2628,6 +2634,10 @@ func main() {
 	mux.HandleFunc("/meta/", addonHandler)
 	mux.HandleFunc("/stream/", addonHandler)
 
+	if extraRoutes != nil {
+		extraRoutes(mux)
+	}
+
 	u := fmt.Sprintf("http://127.0.0.1:%d/", port)
 	fmt.Printf("\nIPTV addon for Stremio v%s\n", version)
 	fmt.Printf("الصفحة: %s\n", u)
@@ -2671,7 +2681,7 @@ func main() {
 		}
 	}()
 
-	if err := http.ListenAndServe(fmt.Sprintf("%s:%d", bindAddr(), port), guard(mux)); err != nil {
+	if err := serveHTTP(fmt.Sprintf("%s:%d", bindAddr(), port), guard(mux)); err != nil {
 		fmt.Printf("مشكلة في التشغيل: %v\n", err)
 		os.Exit(1)
 	}

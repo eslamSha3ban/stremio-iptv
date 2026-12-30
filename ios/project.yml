@@ -1,0 +1,48 @@
+name: Madar
+options:
+  bundleIdPrefix: com.islam
+packages:
+  VLC:
+    url: https://github.com/tylerjonesio/vlckit-spm
+    exactVersion: 3.6.0
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+targets:
+  Madar:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [Sources, Assets.xcassets]
+    dependencies:
+      - package: VLC
+        product: VLCKitSPM
+      - sdk: libresolv.tbd
+      - sdk: Security.framework
+      - sdk: CoreFoundation.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.islam.madar
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_OBJC_BRIDGING_HEADER: build/libmadar.h
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/build
+        OTHER_LDFLAGS: -lmadar
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Madar
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: ar
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIBackgroundModes: [audio]
+        NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
+        NSLocalNetworkUsageDescription: للاتصال بسيرفر IPTV على الشبكة المحلية
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
