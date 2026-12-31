@@ -58,6 +58,8 @@ struct MainView: View {
         .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
         .padding(.horizontal, 44)
         .padding(.bottom, 6)
+        // Above the tab stacks, which carry a zIndex of their own and would hide it.
+        .zIndex(2)
     }
 
     private func dockItem(_ tab: Route) -> some View {
