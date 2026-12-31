@@ -53,7 +53,7 @@ struct MainView: View {
         HStack(spacing: 0) {
             ForEach(Route.tabs, id: \.self) { tab in dockItem(tab) }
         }
-        .frame(height: 56)
+        .frame(height: 62)
         .glass(Capsule(style: .continuous))
         .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
         .padding(.horizontal, 44)
@@ -63,11 +63,17 @@ struct MainView: View {
     private func dockItem(_ tab: Route) -> some View {
         let selected = nav.tab == tab
         return Button { withAnimation(Nav.motion) { nav.select(tab) } } label: {
-            Image(systemName: tab.dockIcon)
-                .font(.system(size: 21, weight: selected ? .semibold : .regular))
-                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.55))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
+            VStack(spacing: 3) {
+                Image(systemName: tab.dockIcon)
+                    .font(.system(size: 19, weight: selected ? .semibold : .regular))
+                Text(tab.title)
+                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.55))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .animation(Nav.motion, value: selected)
