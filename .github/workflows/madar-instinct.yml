@@ -94,19 +94,29 @@ jobs:
           xcrun simctl bootstatus "$dev" -b || sleep 45
           xcrun simctl status_bar "$dev" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
           xcrun simctl install "$dev" sim/Build/Products/Debug-iphonesimulator/Madar.app
+          # A blank capture means the app was not up yet: the file is a few KB and flat, so the
+          # size check catches it and the launch is tried again.
           shot() {
-            name="$1"; shift
-            xcrun simctl terminate "$dev" com.islam.madar >/dev/null 2>&1 || true
-            xcrun simctl launch "$dev" com.islam.madar "$@" >/dev/null
-            sleep 8
-            xcrun simctl io "$dev" screenshot "../shots/$name.png"
+            name="$1"; settle="$2"; shift 2
+            for attempt in 1 2 3 4; do
+              xcrun simctl terminate "$dev" com.islam.madar >/dev/null 2>&1 || true
+              sleep 2
+              xcrun simctl launch --terminate-running-process "$dev" com.islam.madar "$@" >/dev/null 2>&1 || true
+              sleep "$settle"
+              xcrun simctl io "$dev" screenshot "../shots/$name.png" >/dev/null 2>&1 || true
+              size=$(stat -f%z "../shots/$name.png" 2>/dev/null || echo 0)
+              echo "$name attempt $attempt: ${size} bytes"
+              if [ "$size" -gt 40000 ]; then return 0; fi
+              sleep 4
+            done
+            echo "::warning::$name never drew a screen"
           }
-          shot home -shotTab home -shotSeed 1
-          shot library -shotTab library -shotSeed 1
-          shot discover -shotTab discover -shotSeed 1
-          shot settings -shotTab settings
-          shot home-light -shotTab home -shotSeed 1 -theme light
-          shot avatar -shotTab library -shotSeed 1 -shotPhoto 1 -shotMenu 1
+          shot home 9 -shotTab home -shotSeed 1
+          shot library 9 -shotTab library -shotSeed 1
+          shot discover 9 -shotTab discover -shotSeed 1
+          shot settings 8 -shotTab settings
+          shot home-light 9 -shotTab home -shotSeed 1 -theme light
+          shot avatar 13 -shotTab library -shotSeed 1 -shotPhoto 1 -shotMenu 1
           ls -l ../shots
 
       - uses: actions/upload-artifact@v4
