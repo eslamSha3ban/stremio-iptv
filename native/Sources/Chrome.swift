@@ -93,9 +93,10 @@ struct TopBar: View {
         .accessibilityLabel(L("صورتك", "Your photo"))
     }
 
+    /// The dock's own glyph treatment, so the controls read as one icon system with it.
     private func glyph(_ name: String) -> some View {
         Image(systemName: name)
-            .font(.system(size: 17, weight: .medium))
+            .font(.system(size: 19, weight: .semibold))
             .frame(width: 30, height: 30)
             .contentShape(Circle())
     }
@@ -153,10 +154,10 @@ struct GlassSegments<Item: Hashable>: View {
             withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : Nav.motion) { selection = item }
         } label: {
             Text(title(item))
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 14, weight: selected ? .semibold : .regular))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.5))
+                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.55))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .background {
