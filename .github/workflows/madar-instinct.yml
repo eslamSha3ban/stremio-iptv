@@ -1,0 +1,94 @@
+name: Madar Instinct (iPhone)
+
+on:
+  push:
+    branches: [madar-instinct]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image ships Xcode 16.4 as the default; Liquid Glass needs the iOS 26 SDK.
+      - name: Use the newest Xcode
+        run: |
+          set -euo pipefail
+          newest=$(ls -d /Applications/Xcode_*.app \
+            | sed -E 's#^/Applications/Xcode_([0-9]+(\.[0-9]+)*)\.app$#\1 &#' \
+            | sort -V | tail -1 | awk '{print $2}')
+          echo "Using $newest"
+          sudo xcode-select -s "$newest"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - run: brew install xcodegen
+
+      - name: Build
+        working-directory: native
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project Madar.xcodeproj -scheme Madar -configuration Release -destination 'generic/platform=iOS' -derivedDataPath dd CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build | tee ../ios.log
+          mkdir Payload
+          cp -R dd/Build/Products/Release-iphoneos/Madar.app Payload/
+          zip -qry ../Madar-Instinct.ipa Payload
+
+      # A throwaway copy that starts signed in with a demo account, so the dock can be photographed.
+      - name: Simulator screenshot
+        id: shot
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          rm -rf preview && cp -R native preview
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('preview/Sources/Store.swift')
+          s = p.read_text()
+          old = 'account = Secrets.load("xtream").flatMap { try? JSONDecoder().decode(Account.self, from: $0) }'
+          new = 'account = Account(server: "http://127.0.0.1:1", username: "demo", password: "demo")'
+          assert old in s, 'bootstrap line not found'
+          p.write_text(s.replace(old, new))
+          PY
+          cd preview
+          xcodegen generate
+          xcodebuild -project Madar.xcodeproj -scheme Madar -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build | tail -30
+          dev=$(xcrun simctl list devices available | awk '/-- iOS/{ios=1} ios && /iPhone/{print; exit}' | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}')
+          echo "Simulator: $dev"
+          xcrun simctl boot "$dev" || true
+          xcrun simctl bootstatus "$dev" -b
+          xcrun simctl status_bar "$dev" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
+          xcrun simctl install "$dev" sim/Build/Products/Debug-iphonesimulator/Madar.app
+          xcrun simctl launch "$dev" com.islam.madar
+          sleep 12
+          xcrun simctl io "$dev" screenshot ../dock.png
+          ls -l ../dock.png
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dock-screenshots
+          path: dock.png
+          if-no-files-found: ignore
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets="Madar-Instinct.ipa"
+          if [ -f dock.png ]; then assets="$assets dock.png"; fi
+          gh release create madar-instinct-${{ github.run_number }} $assets \
+            --target ${{ github.sha }} \
+            --title "Madar Instinct ${{ github.run_number }}" \
+            --notes "Native SwiftUI build: Netflix-style dock, Liquid Glass surfaces, Home tab, light and dark themes" \
+            --prerelease
+
+      - name: Show compile errors
+        if: failure()
+        run: |
+          grep -E "error:" ios.log 2>/dev/null | sort -u | head -10 | while read -r line; do echo "::error::$line"; done
