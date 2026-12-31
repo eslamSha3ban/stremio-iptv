@@ -111,13 +111,14 @@ struct MainView: View {
                 if showsRefresh(route) { RefreshButton() }
                 if route.isTab && route != .search && route != .settings {
                     Button { nav.go(.search) } label: { Image(systemName: "magnifyingglass") }
+                        .foregroundStyle(.primary)
                         .accessibilityLabel(L("بحث", "Search"))
                     Button { nav.go(.settings) } label: {
                         Text(String((store.account?.username ?? "M").prefix(1)).uppercased())
                             .font(.caption.bold())
                             .foregroundStyle(.primary)
                             .frame(width: 26, height: 26)
-                            .background(Theme.accent.opacity(0.12), in: Circle())
+                            .background(Theme.accent.opacity(0.07), in: Circle())
                     }
                     .accessibilityLabel(L("الإعدادات", "Settings"))
                 }
@@ -158,7 +159,7 @@ struct RefreshButton: View {
     var body: some View {
         Button { nav.refresh(store, kinds: kinds) } label: {
             if nav.refreshing { ProgressView().controlSize(.small) }
-            else { Image(systemName: "arrow.clockwise") }
+            else { Image(systemName: "arrow.clockwise").foregroundStyle(.primary) }
         }
         .disabled(nav.refreshing)
         .accessibilityLabel(L("هات الجديد", "Check for new content"))
