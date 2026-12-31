@@ -24,7 +24,12 @@ jobs:
           echo "Using $newest"
           sudo xcode-select -s "$newest"
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          case "$sdk" in
+            26.*|27.*) ;;
+            *) echo "::error::iOS $sdk SDK cannot build Liquid Glass; the runner needs Xcode 26 or newer"; exit 1 ;;
+          esac
 
       - run: brew install xcodegen
 
