@@ -77,14 +77,13 @@ struct MainView: View {
         } label: {
             VStack(spacing: 5) {
                 Image(systemName: tab.dockIcon)
-                    .font(.system(size: 19, weight: .light))
-                    .symbolRenderingMode(.monochrome)
+                    .font(.system(size: 19, weight: selected ? .semibold : .regular))
                 Text(tab.title)
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.5))
+            .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.55))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .background {
