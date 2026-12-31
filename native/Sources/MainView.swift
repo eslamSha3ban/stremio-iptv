@@ -5,6 +5,9 @@ struct MainView: View {
     @StateObject private var nav = Nav()
     /// A tab is built the first time it is opened, so nothing loads behind the user's back.
     @State private var opened: Set<Route> = [.home]
+    /// The selection pill travels between dock items with this.
+    @Namespace private var dockSelection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         root
@@ -64,7 +67,9 @@ struct MainView: View {
 
     private func dockItem(_ tab: Route) -> some View {
         let selected = nav.tab == tab
-        return Button { withAnimation(Nav.motion) { nav.select(tab) } } label: {
+        return Button {
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : Nav.motion) { nav.select(tab) }
+        } label: {
             VStack(spacing: 3) {
                 Image(systemName: tab.dockIcon)
                     .font(.system(size: 19, weight: selected ? .semibold : .regular))
@@ -76,11 +81,30 @@ struct MainView: View {
             .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.55))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
+            .background {
+                if selected { selectionPill }
+            }
         }
         .buttonStyle(.plain)
         .animation(Nav.motion, value: selected)
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(selected ? AccessibilityTraits.isSelected : [])
+    }
+    /// The selection pill: glass inside the dock's glass, travelling between items.
+    @ViewBuilder
+    private var selectionPill: some View {
+        let pill = Capsule(style: .continuous)
+            .fill(Color.primary.opacity(0.16))
+            .overlay {
+                Capsule(style: .continuous).stroke(.white.opacity(0.10), lineWidth: 0.8)
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 2)
+        if reduceMotion {
+            pill
+        } else {
+            pill.matchedGeometryEffect(id: "dockSelection", in: dockSelection)
+        }
     }
     #endif
 
