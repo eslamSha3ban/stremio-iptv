@@ -104,7 +104,7 @@ struct MainView: View {
         .toolbar {
             if route == .home {
                 ToolbarItem(placement: .topBarLeading) {
-                    Image(systemName: "sparkle").font(.headline).foregroundStyle(Theme.accent)
+                    Image(systemName: "sparkle").font(.headline)
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -115,9 +115,9 @@ struct MainView: View {
                     Button { nav.go(.settings) } label: {
                         Text(String((store.account?.username ?? "M").prefix(1)).uppercased())
                             .font(.caption.bold())
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(.primary)
                             .frame(width: 26, height: 26)
-                            .background(Theme.accent.opacity(0.18), in: Circle())
+                            .background(Theme.accent.opacity(0.12), in: Circle())
                     }
                     .accessibilityLabel(L("الإعدادات", "Settings"))
                 }
