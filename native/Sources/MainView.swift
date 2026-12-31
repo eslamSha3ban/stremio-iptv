@@ -3,6 +3,7 @@ import SwiftUI
 struct MainView: View {
     @EnvironmentObject var store: Store
     @StateObject private var nav = Nav()
+    @StateObject private var avatar = Avatar()
     /// A tab is built the first time it is opened, so nothing loads behind the user's back.
     @State private var opened: Set<Route> = [.home]
     /// The selection pill travels between dock items with this.
@@ -14,6 +15,10 @@ struct MainView: View {
             .overlay(alignment: .bottom) { toast }
             .animation(Nav.motion, value: nav.toast)
             .environmentObject(nav)
+            .onAppear { opened.insert(nav.tab) }
+            #if DEBUG
+            .task { Shot.apply(nav: nav, store: store, avatar: avatar) }
+            #endif
     }
 
     @ViewBuilder
@@ -56,11 +61,11 @@ struct MainView: View {
         HStack(spacing: 0) {
             ForEach(Route.tabs, id: \.self) { tab in dockItem(tab) }
         }
-        .frame(height: 62)
+        .frame(height: 56)
         .glass(Capsule(style: .continuous))
         .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
-        .padding(.horizontal, 44)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 30)
+        .padding(.bottom, 4)
         // Above the tab stacks, which carry a zIndex of their own and would hide it.
         .zIndex(2)
     }
@@ -70,15 +75,16 @@ struct MainView: View {
         return Button {
             withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : Nav.motion) { nav.select(tab) }
         } label: {
-            VStack(spacing: 3) {
+            VStack(spacing: 5) {
                 Image(systemName: tab.dockIcon)
-                    .font(.system(size: 19, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 19, weight: .light))
+                    .symbolRenderingMode(.monochrome)
                 Text(tab.title)
-                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 9.5, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.55))
+            .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.5))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .background {
@@ -90,16 +96,18 @@ struct MainView: View {
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(selected ? AccessibilityTraits.isSelected : [])
     }
-    /// The selection pill: glass inside the dock's glass, travelling between items.
+    /// The selection pill: darker than the dock's own glass, so it reads as a well rather than a
+    /// light patch, with the same faint glass edge. It travels between items.
     @ViewBuilder
     private var selectionPill: some View {
-        let pill = Capsule(style: .continuous)
-            .fill(Color.primary.opacity(0.16))
+        let pill = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Theme.selection)
             .overlay {
-                Capsule(style: .continuous).stroke(.white.opacity(0.10), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(.white.opacity(0.10), lineWidth: 0.8)
             }
-            .padding(.vertical, 4)
-            .padding(.horizontal, 2)
+            .padding(.vertical, 3)
+            .padding(.horizontal, 3)
         if reduceMotion {
             pill
         } else {
@@ -120,42 +128,14 @@ struct MainView: View {
     private func page(_ route: Route) -> some View {
         ZStack {
             Backdrop()
-            content(route)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .navigationTitle(route.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if route == .home {
-                ToolbarItem(placement: .topBarLeading) {
-                    Image(systemName: "sparkle").font(.headline)
-                }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if showsRefresh(route) { RefreshButton() }
-                if route.isTab && route != .search && route != .settings {
-                    Button { nav.go(.search) } label: { Image(systemName: "magnifyingglass") }
-                        .foregroundStyle(.primary)
-                        .accessibilityLabel(L("بحث", "Search"))
-                    Button { nav.go(.settings) } label: {
-                        Text(String((store.account?.username ?? "M").prefix(1)).uppercased())
-                            .font(.caption.bold())
-                            .foregroundStyle(.primary)
-                            .frame(width: 26, height: 26)
-                            .background(Theme.accent.opacity(0.07), in: Circle())
-                    }
-                    .accessibilityLabel(L("الإعدادات", "Settings"))
-                }
+            VStack(spacing: 0) {
+                TopBar(avatar: avatar, route: route,
+                       refreshKinds: route == .discover ? [nav.discoverKind] : nil)
+                content(route)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-    }
-
-    /// Discover adds its own button, because only it knows which type is picked.
-    private func showsRefresh(_ route: Route) -> Bool {
-        switch route {
-        case .home, .library, .details, .section, .list: return true
-        default: return false
-        }
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     @ViewBuilder
@@ -230,4 +210,7 @@ struct ContinueCard: View {
         }
         .frame(width: 124)
     }
+
+    /// Poster plus caption: the row asks for exactly this, so it never measures to nothing.
+    static let height: CGFloat = 216
 }

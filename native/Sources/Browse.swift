@@ -4,8 +4,10 @@ import SwiftUI
 struct DiscoverView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var nav: Nav
-    @State private var kind = Kind.movie
     @State private var category: MediaCategory?
+
+    /// Kept in Nav, so the top bar's refresh button knows which list is on screen.
+    private var kind: Kind { nav.discoverKind }
 
     private var library: Library { store.libraries[kind] ?? Library() }
     private var items: [MediaItem] {
@@ -15,11 +17,10 @@ struct DiscoverView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Picker("", selection: $kind) {
-                ForEach(Kind.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
+            GlassSegments(items: Kind.allCases,
+                          selection: Binding(get: { nav.discoverKind }, set: { nav.discoverKind = $0 }),
+                          title: { $0.title })
+                .padding(.horizontal)
             Menu {
                 Button(L("كل الأقسام", "All categories")) { category = nil }
                 ForEach(library.categories) { item in Button(item.name) { category = item } }
@@ -44,9 +45,6 @@ struct DiscoverView: View {
                     .refreshable { await nav.reload(store, kinds: [kind]) }
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { RefreshButton(kinds: [kind]) }
-        }
         .task(id: kind) { await store.load(kind) }
         .onChange(of: kind) { _, _ in category = nil }
     }
@@ -62,15 +60,7 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 20) {
                 if !store.continueWatching.isEmpty {
                     Text(L("كمّل المشاهدة", "Continue watching")).font(.title3.bold()).padding(.horizontal)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 14) {
-                            ForEach(store.continueWatching) { saved in
-                                Button { store.resume(saved) } label: { ContinueCard(saved: saved) }
-                                    .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal)
-                    }
+                    ContinueRow(items: store.continueWatching, onPick: { store.resume($0) })
                 }
                 Text(L("المفضلة", "Favorites")).font(.title3.bold()).padding(.horizontal)
                 if store.favorites.isEmpty {

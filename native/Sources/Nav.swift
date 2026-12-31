@@ -76,12 +76,23 @@ enum Route: Hashable {
 final class Nav: ObservableObject {
     @Published var tab: Route = .home
     @Published var paths: [Route: [Route]] = [:]
+    /// Discover's Live / Movies / Series pick, kept here so the top bar refreshes the right list.
+    @Published var discoverKind: Kind = .movie
     /// Bumped by the refresh button so an open series reloads its episodes.
     @Published private(set) var tick = 0
     @Published private(set) var refreshing = false
     @Published var toast = ""
 
     var route: Route { paths[tab]?.last ?? tab }
+
+    /// True when the page on screen was pushed from a tab root, so the bar shows a back chevron.
+    var canGoBack: Bool { !(paths[tab] ?? []).isEmpty }
+
+    func back() {
+        guard var stack = paths[tab], !stack.isEmpty else { return }
+        stack.removeLast()
+        paths[tab] = stack
+    }
 
     static let motion = Animation.spring(response: 0.45, dampingFraction: 0.88)
 

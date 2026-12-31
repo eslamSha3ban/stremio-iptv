@@ -3,6 +3,9 @@ import SwiftUI
 enum Theme {
     static let accent = Color(red: 0.48, green: 0.36, blue: 0.96)
 
+    /// The pill under the selected dock item: darker than the glass around it, in both themes.
+    static let selection = Color.black.opacity(0.32)
+
     private static func c(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255) }
 
     static let home = [c(123, 91, 245), c(72, 84, 200)]

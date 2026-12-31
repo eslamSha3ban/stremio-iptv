@@ -56,20 +56,9 @@ struct HomeView: View {
     private var continueRow: some View {
         VStack(alignment: .leading, spacing: 12) {
             header(L("كمّل المشاهدة", "Continue Watching")) { nav.go(.library) }
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
-                    ForEach(store.continueWatching) { saved in
-                        Button { store.resume(saved) } label: { ContinueCard(saved: saved) }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button(L("شيل من القايمة", "Remove from list"), role: .destructive) {
-                                    store.removeProgress(itemID: saved.item.id)
-                                }
-                            }
-                    }
-                }
-                .padding(.horizontal)
-            }
+            ContinueRow(items: store.continueWatching,
+                        onPick: { store.resume($0) },
+                        onRemove: { store.removeProgress(itemID: $0.item.id) })
         }
     }
 
