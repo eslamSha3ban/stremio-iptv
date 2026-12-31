@@ -64,11 +64,13 @@ jobs:
             --notes "Native SwiftUI build of Madar: Netflix-shaped dock, Liquid Glass on every surface, Home tab, light and dark themes." \
             --prerelease
 
-      # A throwaway copy that starts signed in with a demo account, so the dock can be photographed.
-      - name: Simulator screenshot
-        id: shot
+      # A throwaway copy that starts signed in with a demo account, so every screen can be
+      # photographed. The pages are opened through -shotTab / -shotSeed / -shotPhoto, which only
+      # Debug builds read (see Sources/Shot.swift), and each launch is captured with simctl.
+      - name: Simulator screenshots
+        id: shots
         continue-on-error: true
-        timeout-minutes: 18
+        timeout-minutes: 30
         run: |
           set -o pipefail
           rm -rf preview && cp -R native preview
@@ -77,10 +79,11 @@ jobs:
           p = pathlib.Path('preview/Sources/Store.swift')
           s = p.read_text()
           old = 'account = Secrets.load("xtream").flatMap { try? JSONDecoder().decode(Account.self, from: $0) }'
-          new = 'account = Account(server: "http://127.0.0.1:1", username: "demo", password: "demo")'
+          new = 'account = Account(server: "http://127.0.0.1:1", username: "eslam", password: "demo")'
           assert old in s, 'bootstrap line not found'
           p.write_text(s.replace(old, new))
           PY
+          mkdir -p shots
           cd preview
           xcodegen generate
           xcodebuild -project Madar.xcodeproj -scheme Madar -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build | tail -20
@@ -91,28 +94,38 @@ jobs:
           xcrun simctl bootstatus "$dev" -b || sleep 45
           xcrun simctl status_bar "$dev" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
           xcrun simctl install "$dev" sim/Build/Products/Debug-iphonesimulator/Madar.app
-          xcrun simctl launch "$dev" com.islam.madar
-          sleep 12
-          xcrun simctl io "$dev" screenshot ../dock.png
-          ls -l ../dock.png
+          shot() {
+            name="$1"; shift
+            xcrun simctl terminate "$dev" com.islam.madar >/dev/null 2>&1 || true
+            xcrun simctl launch "$dev" com.islam.madar "$@" >/dev/null
+            sleep 8
+            xcrun simctl io "$dev" screenshot "../shots/$name.png"
+          }
+          shot home -shotTab home -shotSeed 1
+          shot library -shotTab library -shotSeed 1
+          shot discover -shotTab discover -shotSeed 1
+          shot settings -shotTab settings
+          shot home-light -shotTab home -shotSeed 1 -theme light
+          shot avatar -shotTab library -shotSeed 1 -shotPhoto 1 -shotMenu 1
+          ls -l ../shots
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: dock-screenshots
-          path: dock.png
+          name: simulator-screenshots
+          path: shots/
           if-no-files-found: ignore
 
-      - name: Attach the screenshot to the release
+      - name: Attach the screenshots to the release
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ -f dock.png ]; then
-            gh release upload "madar-native-instinct-${{ github.run_number }}" dock.png --clobber
+          if compgen -G "shots/*.png" > /dev/null; then
+            gh release upload "madar-native-instinct-${{ github.run_number }}" shots/*.png --clobber
           else
-            echo "No screenshot was captured."
+            echo "No screenshots were captured."
           fi
 
       - name: Show compile errors
