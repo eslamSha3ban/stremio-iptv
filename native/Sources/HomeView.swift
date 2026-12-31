@@ -14,8 +14,8 @@ struct HomeView: View {
                 if !store.continueWatching.isEmpty { continueRow }
                 row(L("التريند: أفلام", "Trending movies"), store.home.trendingMovies)
                 row(L("التريند: مسلسلات", "Trending series"), store.home.trendingSeries)
-                row(L("أحدث الأفلام", "New movies"), store.home.newMovies)
-                row(L("أحدث المسلسلات", "New series"), store.home.newSeries)
+                row(L("أفلام جديدة", "New movies"), store.home.newMovies)
+                row(L("مسلسلات جديدة", "New series"), store.home.newSeries)
                 row(L("الأعلى تقييماً", "Top rated"), store.home.topMovies)
                 ForEach(Kind.allCases) { kind in
                     row(L("المفضلة • ", "Favorites • ") + kind.title, store.favorites.filter { $0.kind == kind })
@@ -25,13 +25,7 @@ struct HomeView: View {
             .padding(.top, 8)
             .padding(.bottom, 30)
         }
-        .refreshable {
-            await store.stremioSync(force: true)
-            await store.syncNow()
-            await store.load(.movie, force: true)
-            await store.load(.series, force: true)
-            await store.buildHome()
-        }
+        .refreshable { await nav.reload(store) }
         .onAppear { Task { await store.syncNow() } }
         .task(id: store.account?.username) {
             await store.load(.movie)
@@ -46,8 +40,10 @@ struct HomeView: View {
             Text(title).font(.title2.bold()).lineLimit(1)
             Spacer()
             Button(action: seeAll) {
-                Label(L("الكل", "See All"), systemImage: "chevron.forward")
-                    .labelStyle(.titleAndIcon)
+                HStack(spacing: 4) {
+                    Text(L("الكل", "See All"))
+                    Image(systemName: "chevron.forward")
+                }
                     .font(.subheadline.bold())
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .glass(Capsule(), interactive: true)

@@ -3,6 +3,7 @@ import SwiftUI
 /// Discover: pick a type and a category, then browse posters.
 struct DiscoverView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var nav: Nav
     @State private var kind = Kind.movie
     @State private var category: MediaCategory?
 
@@ -40,7 +41,11 @@ struct DiscoverView: View {
                 }
             } else {
                 Grid2(items: items).id(kind.rawValue + (category?.id ?? ""))
+                    .refreshable { await nav.reload(store, kinds: [kind]) }
             }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { RefreshButton(kinds: [kind]) }
         }
         .task(id: kind) { await store.load(kind) }
         .onChange(of: kind) { _, _ in category = nil }
@@ -50,6 +55,7 @@ struct DiscoverView: View {
 /// Library: what you are watching and what you saved.
 struct LibraryView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var nav: Nav
 
     var body: some View {
         ScrollView {
@@ -72,11 +78,13 @@ struct LibraryView: View {
                         .foregroundStyle(.secondary).padding(.horizontal)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 105, maximum: 170), spacing: 12)], spacing: 16) {
-                    ForEach(store.favorites) { item in ItemLink(item: item) { Poster(item: item) } }
+                    ForEach(store.favorites.map { store.current($0) }) { item in ItemLink(item: item) { Poster(item: item) } }
                 }
                 .padding(.horizontal)
             }
             .padding(.vertical)
         }
+        .refreshable { await nav.reload(store) }
+        .task { await store.syncNow() }
     }
 }

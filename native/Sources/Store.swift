@@ -141,9 +141,24 @@ final class Store: ObservableObject {
         Library(categories: try Xtream.categories(c), items: try Xtream.items(i, kind: kind))
     }
 
+    /// Runs in its own task: a view that disappears must not cancel the TMDB requests.
     func buildHome() async {
-        let movies = libraries[.movie]?.items ?? [], series = libraries[.series]?.items ?? []
-        home = await TMDB.rows(movies: movies, series: series, key: Secrets.string("tmdb"))
+        await Task {
+            let movies = libraries[.movie]?.items ?? [], series = libraries[.series]?.items ?? []
+            let key = accountKey, tmdb = Secrets.string("tmdb")
+            var rows = await TMDB.rows(movies: movies, series: series, key: tmdb)
+            guard account != nil, key == accountKey else { return }
+            // A failed request keeps what was already on screen.
+            if !tmdb.isEmpty {
+                if rows.trendingMovies.isEmpty { rows.trendingMovies = home.trendingMovies }
+                if rows.trendingSeries.isEmpty { rows.trendingSeries = home.trendingSeries }
+                if rows.newMovies.isEmpty { rows.newMovies = home.newMovies }
+                if rows.newSeries.isEmpty { rows.newSeries = home.newSeries }
+                rows.backdrops.merge(home.backdrops) { new, _ in new }
+                rows.overviews.merge(home.overviews) { new, _ in new }
+            }
+            home = rows
+        }.value
     }
 
     // MARK: Favorites and watch progress
@@ -187,6 +202,11 @@ final class Store: ObservableObject {
     }
 
     func isFavorite(_ item: MediaItem) -> Bool { favoriteChanges[item.id]?.on == true }
+    /// Items that came from Stremio only carry a name and poster; prefer the server's entry.
+    func current(_ item: MediaItem) -> MediaItem {
+        guard item.categoryID.isEmpty else { return item }
+        return libraries[item.kind]?.items.first { $0.streamID == item.streamID } ?? item
+    }
     func toggleFavorite(_ item: MediaItem) {
         favoriteChanges[item.id] = FavoriteChange(item: item, on: !isFavorite(item), date: Date())
         apply(userData)
@@ -203,12 +223,25 @@ final class Store: ObservableObject {
         syncTask?.cancel()
         syncTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            if !Task.isCancelled { await syncNow() }
+            if !Task.isCancelled { await syncNow(force: true) }
         }
     }
 
-    func syncNow() async {
-        await stremioSync()
+    private func scheduleGitHubSync() {
+        guard syncConfigured else { return }
+        syncTask?.cancel()
+        syncTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled { await githubSync() }
+        }
+    }
+
+    func syncNow(force: Bool = false) async {
+        await stremioSync(force: force)
+        await githubSync()
+    }
+
+    private func githubSync() async {
         let token = Secrets.string("syncToken")
         guard account != nil, !token.isEmpty else { return }
         if syncing {
@@ -326,46 +359,45 @@ final class Store: ObservableObject {
         if queue.indices.contains(next) { playing = queue[next] }
     }
 
-    // MARK: Stremio account (continue watching only)
-
-    private var stremioNames: (movie: String, series: String) { ("iptv:m:", "iptv:s:") }
+    // MARK: Stremio account (continue watching and library)
 
     func stremioSync(force: Bool = false) async {
         guard account != nil, Stremio.connected, !stremioBusy else { return }
         guard force || Date().timeIntervalSince(stremioLast) > 15 else { return }
         stremioBusy = true
         defer { stremioBusy = false; stremioLast = Date() }
+        let key = accountKey
         do {
             var remote: [String: [String: Any]] = [:]
             for entry in try await Stremio.library() {
                 if let id = entry["_id"] as? String, id.hasPrefix("iptv:") { remote[id] = entry }
             }
+            guard account != nil, key == accountKey else { return }
             var changed = false
             for (id, entry) in remote {
                 changed = take(id, entry) || changed
+                changed = takeFavorite(id, entry) || changed
             }
-            if changed { saveLocal() }
+            if changed {
+                apply(userData)
+                saveLocal()
+                scheduleGitHubSync()
+            }
+
+            // Keyed by Stremio id, so progress and library flags of one title go in one change.
+            var changes: [String: [String: Any]] = [:]
 
             // newest local entry for every movie or series
             var latest: [String: WatchProgress] = [:]
             for saved in progress.values where saved.date > (latest[saved.item.id]?.date ?? .distantPast) {
                 latest[saved.item.id] = saved
             }
-            var changes: [[String: Any]] = []
             for saved in latest.values where saved.item.kind != .live {
-                let item = saved.item
-                let id = item.kind == .movie ? "iptv:m:\(item.streamID):\(item.ext)" : "iptv:s:\(item.streamID)"
+                let id = stremioID(current(saved.item))
                 var videoID = id
                 if let episode = saved.episodeID { videoID = "iptv:e:\(episode):\(saved.episodeExt ?? "")" }
-                var entry = remote[id] ?? [
-                    "_id": id, "name": item.name, "type": item.kind == .movie ? "movie" : "series",
-                    "poster": item.image.isEmpty ? NSNull() : item.image as Any, "posterShape": "poster",
-                    "removed": true, "temp": true, "_ctime": Stremio.string(saved.date), "behaviorHints": [String: Any](),
-                ]
-                var state = entry["state"] as? [String: Any] ?? [
-                    "timeWatched": 0, "overallTimeWatched": 0, "timesWatched": 0, "flaggedWatched": 0,
-                    "watched": "", "noNotif": false,
-                ]
+                var entry = remote[id] ?? newEntry(current(saved.item), id: id, date: saved.date)
+                var state = entry["state"] as? [String: Any] ?? emptyState
                 let theirs = Stremio.date(state["lastWatched"]) ?? .distantPast
                 guard saved.date.timeIntervalSince(theirs) > 1 else { continue }
                 state["timeOffset"] = saved.finished ? 0 : saved.position
@@ -375,13 +407,81 @@ final class Store: ObservableObject {
                 entry["state"] = state
                 entry["_mtime"] = Stremio.string(Date())
                 if entry["removed"] as? Bool == true { entry["temp"] = true }
-                changes.append(entry)
+                changes[id] = entry
             }
-            if !changes.isEmpty { try await Stremio.put(changes) }
+
+            // favorites added or removed here
+            for saved in favoriteChanges.values {
+                let item = current(saved.item)
+                let id = stremioID(item)
+                let theirs = remote[id]
+                let inLibrary = theirs.map { !flag($0, "removed") && !flag($0, "temp") } ?? false
+                let time = Stremio.date(theirs?["_mtime"]) ?? .distantPast
+                if saved.on {
+                    if inLibrary { continue }
+                    if let theirs, flag(theirs, "removed"), !flag(theirs, "temp"), time >= saved.date { continue }
+                } else {
+                    if !inLibrary || saved.date <= time { continue }
+                }
+                var entry = changes[id] ?? theirs ?? newEntry(item, id: id, date: saved.date)
+                entry["removed"] = !saved.on
+                entry["temp"] = false
+                entry["_mtime"] = Stremio.string(Date())
+                changes[id] = entry
+            }
+
+            if !changes.isEmpty { try await Stremio.put(Array(changes.values)) }
             stremioStatus = L("اتزامن مع ستريمو ✓", "Synced with Stremio ✓")
         } catch {
             stremioStatus = error.localizedDescription
         }
+    }
+
+    private func stremioID(_ item: MediaItem) -> String {
+        switch item.kind {
+        case .live: return "iptv:l:\(item.streamID)"
+        case .movie: return "iptv:m:\(item.streamID):\(item.ext)"
+        case .series: return "iptv:s:\(item.streamID)"
+        }
+    }
+
+    private var emptyState: [String: Any] {
+        ["lastWatched": "", "timeWatched": 0, "timeOffset": 0, "overallTimeWatched": 0, "timesWatched": 0,
+         "flaggedWatched": 0, "duration": 0, "video_id": "", "watched": "", "noNotif": false]
+    }
+
+    /// A Stremio library entry that is not in the library yet.
+    private func newEntry(_ item: MediaItem, id: String, date: Date) -> [String: Any] {
+        let password = account?.password ?? ""
+        // Never upload a poster link that carries the IPTV password.
+        let poster = item.image.isEmpty || (!password.isEmpty && item.image.contains(password)) ? "" : item.image
+        let type = item.kind == .live ? "tv" : item.kind == .movie ? "movie" : "series"
+        return ["_id": id, "name": item.name, "type": type, "poster": poster,
+                "posterShape": item.kind == .live ? "square" : "poster", "removed": true, "temp": true,
+                "_ctime": Stremio.string(date), "_mtime": Stremio.string(date),
+                "state": emptyState, "behaviorHints": [String: Any]()]
+    }
+
+    private func flag(_ entry: [String: Any], _ name: String) -> Bool { entry[name] as? Bool ?? false }
+
+    /// Copies "added to library" and "removed from library" from Stremio when they are newer.
+    /// Watch-only entries (temp) never change the favorites.
+    private func takeFavorite(_ id: String, _ entry: [String: Any]) -> Bool {
+        let parts = id.split(separator: ":").map(String.init)
+        let kinds: [String: Kind] = ["l": .live, "m": .movie, "s": .series]
+        guard parts.count >= 3, let kind = kinds[parts[1]], !flag(entry, "temp"),
+              let date = Stremio.date(entry["_mtime"]) else { return false }
+        let itemID = kind.rawValue + "-" + parts[2]
+        let mine = favoriteChanges[itemID]
+        let on = !flag(entry, "removed")
+        if let mine, mine.on == on || mine.date >= date { return false }
+        if mine == nil && !on { return false }
+        let item = libraries[kind]?.items.first { $0.streamID == parts[2] } ?? mine?.item ?? MediaItem(
+            kind: kind, streamID: parts[2], name: entry["name"] as? String ?? "",
+            image: entry["poster"] as? String ?? "", categoryID: "",
+            ext: kind == .movie && parts.count > 3 ? parts[3] : "", rating: "", added: 0)
+        favoriteChanges[itemID] = FavoriteChange(item: item, on: on, date: date)
+        return true
     }
 
     /// Copies one Stremio entry into local progress when it is newer.

@@ -63,7 +63,7 @@ struct SectionView: View {
             }
             .padding()
         }
-        .refreshable { await store.load(kind, force: true) }
+        .refreshable { await nav.reload(store, kinds: [kind]) }
     }
 
     private func tile(_ filter: Filter, _ icon: String, _ count: Int?, _ number: Int) -> some View {
