@@ -1,4 +1,4 @@
-name: Madar Instinct (iPhone)
+name: Madar Instinct (native iPhone)
 
 on:
   push:
@@ -7,6 +7,10 @@ on:
 
 permissions:
   contents: write
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
 
 jobs:
   build:
@@ -43,10 +47,28 @@ jobs:
           cp -R dd/Build/Products/Release-iphoneos/Madar.app Payload/
           zip -qry ../Madar-Instinct.ipa Payload
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Madar-Instinct.ipa
+          path: Madar-Instinct.ipa
+
+      # A tag of this workflow's own, so it never collides with the older ios-app-instinct releases.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "madar-native-instinct-${{ github.run_number }}" Madar-Instinct.ipa \
+            --target ${{ github.sha }} \
+            --title "Madar Instinct (native) ${{ github.run_number }}" \
+            --notes "Native SwiftUI build of Madar: Netflix-shaped dock, Liquid Glass on every surface, Home tab, light and dark themes." \
+            --prerelease
+
       # A throwaway copy that starts signed in with a demo account, so the dock can be photographed.
       - name: Simulator screenshot
         id: shot
         continue-on-error: true
+        timeout-minutes: 18
         run: |
           set -o pipefail
           rm -rf preview && cp -R native preview
@@ -61,11 +83,11 @@ jobs:
           PY
           cd preview
           xcodegen generate
-          xcodebuild -project Madar.xcodeproj -scheme Madar -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build | tail -30
+          xcodebuild -project Madar.xcodeproj -scheme Madar -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build | tail -20
           dev=$(xcrun simctl list devices available | awk '/-- iOS/{ios=1} ios && /iPhone/{print; exit}' | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}')
           echo "Simulator: $dev"
           xcrun simctl boot "$dev" || true
-          xcrun simctl bootstatus "$dev" -b
+          timeout 240 xcrun simctl bootstatus "$dev" -b
           xcrun simctl status_bar "$dev" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
           xcrun simctl install "$dev" sim/Build/Products/Debug-iphonesimulator/Madar.app
           xcrun simctl launch "$dev" com.islam.madar
@@ -80,18 +102,17 @@ jobs:
           path: dock.png
           if-no-files-found: ignore
 
-      - name: Publish
+      - name: Attach the screenshot to the release
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          assets="Madar-Instinct.ipa"
-          if [ -f dock.png ]; then assets="$assets dock.png"; fi
-          gh release create madar-instinct-${{ github.run_number }} $assets \
-            --target ${{ github.sha }} \
-            --title "Madar Instinct ${{ github.run_number }}" \
-            --notes "Native SwiftUI build: Netflix-style dock, Liquid Glass surfaces, Home tab, light and dark themes" \
-            --prerelease
+          if [ -f dock.png ]; then
+            gh release upload "madar-native-instinct-${{ github.run_number }}" dock.png --clobber
+          else
+            echo "No screenshot was captured."
+          fi
 
       - name: Show compile errors
         if: failure()
