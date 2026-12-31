@@ -183,8 +183,9 @@ struct RefreshButton: View {
     var body: some View {
         Button { nav.refresh(store, kinds: kinds) } label: {
             if nav.refreshing { ProgressView().controlSize(.small) }
-            else { Image(systemName: "arrow.clockwise").foregroundStyle(.primary) }
+            else { Image(systemName: "arrow.clockwise") }
         }
+        .foregroundStyle(.primary)
         .disabled(nav.refreshing)
         .accessibilityLabel(L("هات الجديد", "Check for new content"))
     }
