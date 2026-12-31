@@ -85,9 +85,10 @@ jobs:
           xcodegen generate
           xcodebuild -project Madar.xcodeproj -scheme Madar -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build | tail -20
           dev=$(xcrun simctl list devices available | awk '/-- iOS/{ios=1} ios && /iPhone/{print; exit}' | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}')
-          echo "Simulator: $dev"
+          echo "Simulator: [$dev]"
+          test -n "$dev"
           xcrun simctl boot "$dev" || true
-          timeout 240 xcrun simctl bootstatus "$dev" -b
+          xcrun simctl bootstatus "$dev" -b || sleep 45
           xcrun simctl status_bar "$dev" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
           xcrun simctl install "$dev" sim/Build/Products/Debug-iphonesimulator/Madar.app
           xcrun simctl launch "$dev" com.islam.madar
