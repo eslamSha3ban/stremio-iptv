@@ -61,7 +61,7 @@ struct SettingsView: View {
                     .frame(width: 34, height: 34)
                     .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
                 VStack(alignment: .leading) {
-                    Text(page.title).foregroundStyle(.white)
+                    Text(page.title).foregroundStyle(.primary)
                     if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary) }
                 }
                 Spacer()
@@ -75,6 +75,7 @@ struct SettingsPageView: View {
     @EnvironmentObject var store: Store
     let page: SettingsPage
     @AppStorage("lang") private var language = "ar"
+    @AppStorage("theme") private var theme = "dark"
     @AppStorage("autoplayNext") private var autoplay = true
     @AppStorage("refreshDays") private var refreshDays = 1
     @AppStorage("syncRepo") private var syncRepo = "falak-sync"
@@ -95,6 +96,13 @@ struct SettingsPageView: View {
                     Button(L("تسجيل خروج", "Sign out"), role: .destructive) { confirmLogout = true }
                 }
             case .appearance:
+                Section {
+                    Picker(L("المظهر", "Theme"), selection: $theme) {
+                        Label(L("غامق", "Dark"), systemImage: "moon.fill").tag("dark")
+                        Label(L("فاتح", "Light"), systemImage: "sun.max.fill").tag("light")
+                    }
+                    .pickerStyle(.inline)
+                }
                 Section {
                     Picker("Language / اللغة", selection: $language) {
                         Text("العربية").tag("ar")

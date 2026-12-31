@@ -33,12 +33,13 @@ struct MadarApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     #endif
     @StateObject private var store = Store()
+    @AppStorage("theme") private var theme = "dark"
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(theme == "light" ? .light : .dark)
                 .tint(Theme.accent)
                 .fontDesign(.rounded)
                 #if os(macOS)

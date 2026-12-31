@@ -20,11 +20,16 @@ enum Theme {
 }
 
 struct Backdrop: View {
+    @Environment(\.colorScheme) private var scheme
     var colors = Theme.home
 
     var body: some View {
         ZStack {
-            Color(red: 0.047, green: 0.047, blue: 0.063)
+            if scheme == .dark {
+                Color(red: 0.047, green: 0.047, blue: 0.063)
+            } else {
+                Color(red: 0.965, green: 0.965, blue: 0.976)
+            }
         }
         .ignoresSafeArea()
     }
@@ -45,25 +50,62 @@ struct HoverLift: ViewModifier {
 extension View {
     func hoverLift() -> some View { modifier(HoverLift()) }
 
-    /// Liquid Glass on iOS/macOS 26; a frosted, lit-edge imitation on older systems.
-    @ViewBuilder
-    func glass<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
-        } else {
-            #if os(macOS)
-            self
-                .background { shape.fill(Color(red: 0.17, green: 0.14, blue: 0.27).opacity(0.92)) }
-                .overlay { shape.stroke(.white.opacity(0.18), lineWidth: 1).allowsHitTesting(false) }
-            #else
-            self
-                .background { shape.fill(.ultraThinMaterial) }
-                .overlay { shape.stroke(.white.opacity(0.18), lineWidth: 1).allowsHitTesting(false) }
-            #endif
-        }
+    /// The app's one glass recipe: Liquid Glass on iOS/macOS 26, a frosted
+    /// imitation below that. `tint` overrides the theme's own glass colour.
+    func glass<S: Shape>(_ shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
+        modifier(GlassSurface(shape: shape, interactive: interactive, tint: tint))
     }
     func card(_ radius: CGFloat = 18) -> some View {
         glass(RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+/// Dark glass on a dark screen, light glass on a light one, so both themes keep the same look.
+struct GlassSurface<S: Shape>: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let shape: S
+    var interactive = false
+    var tint: Color?
+
+    private var fill: Color { tint ?? (scheme == .dark ? .black.opacity(0.45) : .white.opacity(0.5)) }
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            content
+                .background { shape.fill(fill.opacity(0.55)) }
+                .glassEffect(glassStyle(fill, interactive), in: shape)
+        } else {
+            frosted(content)
+        }
+        #else
+        frosted(content)
+        #endif
+    }
+
+    #if compiler(>=6.2)
+    @available(iOS 26.0, macOS 26.0, *)
+    private func glassStyle(_ tint: Color, _ interactive: Bool) -> Glass {
+        let base = Glass.regular.tint(tint)
+        return interactive ? base.interactive() : base
+    }
+    #endif
+
+    /// The same look without the iOS 26 API: a material, the tint behind it, and a lit edge.
+    @ViewBuilder
+    private func frosted(_ content: Content) -> some View {
+        #if os(macOS)
+        content
+            .background { shape.fill(Color(red: 0.17, green: 0.14, blue: 0.27).opacity(0.92)) }
+            .background { shape.fill(fill) }
+            .overlay { shape.stroke(.white.opacity(0.18), lineWidth: 1).allowsHitTesting(false) }
+        #else
+        content
+            .background { shape.fill(.ultraThinMaterial) }
+            .background { shape.fill(fill) }
+            .overlay { shape.stroke(.white.opacity(0.18), lineWidth: 1).allowsHitTesting(false) }
+        #endif
     }
 }
 
@@ -95,7 +137,7 @@ struct Poster: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Color.white.opacity(0.06)
+            Color.primary.opacity(0.06)
                 .aspectRatio(item.kind == .live ? 1.3 : 0.67, contentMode: .fit)
                 .overlay {
                     RemoteImage(url: item.image, fill: item.kind != .live, placeholder: item.kind.icon)

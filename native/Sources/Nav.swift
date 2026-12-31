@@ -17,7 +17,7 @@ enum Route: Hashable {
 
     var title: String {
         switch self {
-        case .home: return L("الرئيسية", "Board")
+        case .home: return L("الرئيسية", "Home")
         case .discover: return L("استكشف", "Discover")
         case .library: return L("مكتبتي", "Library")
         case .search: return L("بحث", "Search")
@@ -45,6 +45,17 @@ enum Route: Hashable {
         }
     }
 
+    /// Outlined glyphs for the floating dock: thinner strokes than the filled tab icons.
+    var dockIcon: String {
+        switch self {
+        case .home: return "house"
+        case .discover: return "safari"
+        case .library: return "books.vertical"
+        case .settings: return "gearshape"
+        default: return icon
+        }
+    }
+
     var colors: [Color] {
         switch self {
         case .home, .discover, .library: return Theme.home
@@ -56,80 +67,106 @@ enum Route: Hashable {
         }
     }
 
-    /// Pages reached from the tab bar. Search sits in the top bar instead.
+    /// Pages reached from the tab bar. On the iPhone search sits in the top bar instead.
+    #if os(macOS)
+    static let tabs: [Route] = [.home, .section(.live), .section(.movie), .section(.series), .search, .settings]
+    #else
     static let tabs: [Route] = [.home, .discover, .library, .settings]
+    #endif
 }
 
-/// Each tab has its own system navigation stack, so pushing and going back are the native ones.
+/// Browser-like history: every page visited can be reached again with back and forward.
 @MainActor
 final class Nav: ObservableObject {
-    @Published var tab: Route = .home
-    @Published var paths: [Route: [Route]] = [:]
+    struct Entry {
+        let route: Route
+        /// The tab this page was opened from.
+        let tab: Route
+        /// Tab pages keep one identity, so switching tabs keeps their scroll position.
+        let key: AnyHashable
+    }
+
+    struct Page: Identifiable {
+        let id: AnyHashable
+        let route: Route
+        let tab: Route
+        let position: Int
+    }
+
+    private static func entry(_ route: Route, from tab: Route) -> Entry {
+        if Route.tabs.contains(route) { return Entry(route: route, tab: route, key: AnyHashable(route)) }
+        return Entry(route: route, tab: tab, key: AnyHashable(UUID()))
+    }
+
+    @Published private(set) var entries = [Nav.entry(.home, from: .home)]
+    @Published private(set) var index = 0
     /// Bumped by the refresh button so an open series reloads its episodes.
     @Published private(set) var tick = 0
     @Published private(set) var refreshing = false
     @Published var toast = ""
 
-    var route: Route { paths[tab]?.last ?? tab }
+    var route: Route { entries[index].route }
+    var tab: Route { entries[index].tab }
+    var canGoBack: Bool { index > 0 }
+    var canGoForward: Bool { index < entries.count - 1 }
 
-    static let motion = Animation.easeOut(duration: 0.22)
+    static let motion = Animation.spring(response: 0.45, dampingFraction: 0.88)
+
+    /// Tab pages stay alive; other pages only while they are one or two steps away.
+    var alive: [Page] {
+        var pages: [AnyHashable: Page] = [:]
+        var order: [AnyHashable] = []
+        for (offset, entry) in entries.enumerated() {
+            let position = offset - index
+            guard abs(position) <= 2 || Route.tabs.contains(entry.route) else { continue }
+            if let known = pages[entry.key], abs(known.position) <= abs(position) { continue }
+            if pages[entry.key] == nil { order.append(entry.key) }
+            pages[entry.key] = Page(id: entry.key, route: entry.route, tab: entry.tab, position: position)
+        }
+        return order.compactMap { pages[$0] }
+    }
 
     func go(_ route: Route) {
-        if Route.tabs.contains(route) {
-            select(route)
-        } else if route != self.route {
-            paths[tab, default: []].append(route)
+        guard route != self.route else { return }
+        withAnimation(Self.motion) {
+            entries.removeSubrange((index + 1)...)
+            entries.append(Self.entry(route, from: tab))
+            if entries.count > 40 { entries.removeFirst() }
+            index = entries.count - 1
         }
     }
 
-    /// Choosing the tab that is already open returns to its first page.
-    func select(_ tab: Route) {
-        if tab == self.tab { paths[tab] = [] } else { self.tab = tab }
-    }
+    func back() { if canGoBack { withAnimation(Self.motion) { index -= 1 } } }
+    func forward() { if canGoForward { withAnimation(Self.motion) { index += 1 } } }
 
-    func refresh(_ store: Store, kinds: [Kind]? = nil) {
-        Task { await reload(store, kinds: kinds) }
-    }
-
-    /// Fetches what is new for the page on screen. Runs in its own task, so leaving the page
-    /// or letting go of pull-to-refresh does not cancel the requests half way.
-    func reload(_ store: Store, kinds: [Kind]? = nil) async {
+    /// Fetches what is new for the page on screen.
+    func refresh(_ store: Store) {
         guard !refreshing else { return }
         refreshing = true
         let route = self.route
-        let wanted: [Kind]
-        if let kinds {
-            wanted = kinds
-        } else {
-            switch route {
-            case .home: wanted = [.movie, .series]
-            case .section(let kind), .list(let kind, _): wanted = [kind]
-            case .details(let item): wanted = [item.kind]
-            case .library: wanted = []
-            case .search, .settings, .discover, .grid, .prefs: wanted = Kind.allCases
-            }
+        let kinds: [Kind]
+        switch route {
+        case .home: kinds = [.movie, .series]
+        case .section(let kind), .list(let kind, _): kinds = [kind]
+        case .details(let item): kinds = [item.kind]
+        case .search, .settings, .discover, .library, .grid, .prefs: kinds = Kind.allCases
         }
-        await Task {
+        Task {
             if case .details = route { tick += 1 }
             var failure = ""
-            for kind in wanted {
+            for kind in kinds {
                 await store.load(kind, force: true)
                 if let error = store.errors[kind] { failure = error }
             }
-            if route == .home || route == .library {
-                await store.syncNow(force: true)
+            if route == .home {
+                await store.syncNow()
+                await store.buildHome()
             }
-            if route == .home { await store.buildHome() }
             refreshing = false
-            show(failure.isEmpty ? L("المحتوى اتحدث ✓", "Content updated ✓") : failure)
-        }.value
-    }
-
-    private func show(_ message: String) {
-        toast = message
-        Task {
+            toast = failure.isEmpty ? L("المحتوى اتحدث ✓", "Content updated ✓") : failure
+            let shown = toast
             try? await Task.sleep(nanoseconds: 2_500_000_000)
-            if toast == message { toast = "" }
+            if toast == shown { toast = "" }
         }
     }
 }
