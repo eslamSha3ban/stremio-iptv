@@ -45,9 +45,8 @@ struct HomeView: View {
                     Image(systemName: "chevron.forward")
                 }
                     .font(.subheadline.bold())
-                    .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 14).padding(.vertical, 8)
-                    .glass(Capsule(), interactive: true, tint: Theme.accent.opacity(0.22))
+                    .glass(Capsule(), interactive: true)
             }
             .buttonStyle(.plain)
         }
