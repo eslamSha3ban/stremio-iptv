@@ -162,7 +162,7 @@ struct RefreshButton: View {
     var body: some View {
         Button { nav.refresh(store, kinds: kinds) } label: {
             if nav.refreshing { ProgressView().controlSize(.small) }
-            else { Image(systemName: "arrow.clockwise") }
+            else { Image(systemName: "arrow.clockwise").font(.system(size: 19, weight: .semibold)) }
         }
         .foregroundStyle(.primary)
         .disabled(nav.refreshing)
