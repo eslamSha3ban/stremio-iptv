@@ -67,7 +67,10 @@ struct GlassSurface<S: Shape>: ViewModifier {
     var interactive = false
     var tint: Color?
 
-    private var fill: Color { tint ?? (scheme == .dark ? .black.opacity(0.45) : .white.opacity(0.5)) }
+    private var fill: Color {
+        if let tint = tint { return tint }
+        return scheme == .dark ? Color.black.opacity(0.45) : Color.white.opacity(0.5)
+    }
 
     @ViewBuilder
     func body(content: Content) -> some View {
