@@ -93,31 +93,39 @@ jobs:
           xcrun simctl bootstatus "$dev" -b || sleep 45
           xcrun simctl status_bar "$dev" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
           xcrun simctl install "$dev" sim/Build/Products/Debug-iphonesimulator/Madar.app
-          # A blank capture means the app was not up yet: the file is a few KB and flat, so the
-          # size check catches it and the launch is tried again.
+          # The launch screen is plain white and compresses to the same few dozen KB a dark page
+          # does, so a size check alone cannot tell them apart: capture the launch screen once and
+          # treat an identical picture as "the app had not drawn yet".
+          xcrun simctl terminate "$dev" com.islam.madar >/dev/null 2>&1 || true
+          xcrun simctl launch "$dev" com.islam.madar >/dev/null 2>&1 || true
+          xcrun simctl io "$dev" screenshot "../shots/_blank.png" >/dev/null 2>&1 || true
+          blank=$(md5 -q "../shots/_blank.png" 2>/dev/null || echo none)
+          echo "launch screen md5: $blank"
           shot() {
             name="$1"; settle="$2"; shift 2
-            for attempt in 1 2 3 4; do
+            for attempt in 1 2 3; do
               xcrun simctl terminate "$dev" com.islam.madar >/dev/null 2>&1 || true
-              sleep 2
+              sleep 3
               xcrun simctl launch --terminate-running-process "$dev" com.islam.madar "$@" >/dev/null 2>&1 || true
               sleep "$settle"
               xcrun simctl io "$dev" screenshot "../shots/$name.png" >/dev/null 2>&1 || true
               size=$(stat -f%z "../shots/$name.png" 2>/dev/null || echo 0)
+              sum=$(md5 -q "../shots/$name.png" 2>/dev/null || echo "x")
               echo "$name attempt $attempt: ${size} bytes"
-              if [ "$size" -gt 40000 ]; then return 0; fi
-              sleep 4
+              if [ "$size" -gt 30000 ] && [ "$sum" != "$blank" ]; then return 0; fi
+              sleep 6
             done
             echo "::warning::$name never drew a screen"
           }
-          shot board 11 -shotTab board -shotSeed 1 -lang en
-          shot discover 11 -shotTab discover -shotSeed 1 -lang en
-          shot detail-sheet 11 -shotTab discover -shotSeed 1 -shotSheet movie -lang en
-          shot channel 11 -shotTab discover -shotSeed 1 -shotChannel 1 -lang en
-          shot play-zoom 12 -shotTab discover -shotSeed 1 -shotChannel 1 -shotPlay 1 -shotFreezePlay 1 -lang en
-          shot settings 11 -shotTab settings -shotSeed 1 -lang en
-          shot settings-page 11 -shotSeed 1 -shotPage appearance -lang en
-          shot board-light 11 -shotTab board -shotSeed 1 -shotLight 1 -lang en
+          shot board 13 -shotTab board -shotSeed 1 -lang en
+          shot discover 13 -shotTab discover -shotSeed 1 -lang en
+          shot detail-sheet 15 -shotTab discover -shotSeed 1 -shotSheet movie -lang en
+          shot channel 15 -shotTab discover -shotSeed 1 -shotChannel 1 -lang en
+          shot play-zoom 14 -shotTab discover -shotSeed 1 -shotChannel 1 -shotPlay 1 -shotFreezePlay 1 -lang en
+          shot settings 13 -shotTab settings -shotSeed 1 -lang en
+          shot settings-page 13 -shotSeed 1 -shotPage appearance -lang en
+          shot board-light 13 -shotTab board -shotSeed 1 -shotLight 1 -lang en
+          rm -f ../shots/_blank.png
           ls -l ../shots
 
       - uses: actions/upload-artifact@v4
