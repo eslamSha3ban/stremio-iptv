@@ -46,18 +46,19 @@ struct MainView: View {
                     .accessibilityHidden(tab != nav.tab)
                     .zIndex(tab == nav.tab ? 1 : 0)
             }
-            dock
+            // Search has the keyboard and its own back button, so the dock steps aside.
+            if nav.route != .search { dock }
         }
         .onChange(of: nav.tab) { _, tab in opened.insert(tab) }
     }
 
-    /// The floating dock: tinted glass, plain glyphs, the selected one simply brighter.
+    /// The floating dock: one solid colour, plain glyphs, the selected one simply brighter.
     private var dock: some View {
         HStack(spacing: 0) {
             ForEach(Route.tabs, id: \.self) { tab in dockItem(tab) }
         }
         .frame(height: 62)
-        .glass(Capsule(style: .continuous))
+        .bar(Capsule(style: .continuous))
         .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
         .padding(.horizontal, 44)
         .padding(.bottom, 6)
@@ -129,31 +130,57 @@ struct MainView: View {
             if route == .home {
                 ToolbarItem(placement: .topBarLeading) {
                     Image(systemName: "sparkle").font(.headline)
+                        .frame(width: 44, height: 44)
+                        .bar(Circle())
                 }
+                .ownBackground()
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if showsRefresh(route) { RefreshButton() }
-                if route.isTab && route != .search && route != .settings {
-                    Button { nav.go(.search) } label: { Image(systemName: "magnifyingglass") }
-                        .foregroundStyle(.primary)
-                        .accessibilityLabel(L("بحث", "Search"))
-                    Button { nav.go(.settings) } label: {
-                        Text(String((store.account?.username ?? "M").prefix(1)).uppercased())
-                            .font(.caption.bold())
-                            .foregroundStyle(.primary)
-                            .frame(width: 26, height: 26)
-                            .background(Theme.accent.opacity(0.07), in: Circle())
-                    }
-                    .accessibilityLabel(L("الإعدادات", "Settings"))
-                }
+            if showsRefresh(route) || showsShortcuts(route) {
+                ToolbarItem(placement: .topBarTrailing) { topButtons(route) }
+                    .ownBackground()
             }
         }
     }
 
-    /// Discover adds its own button, because only it knows which type is picked.
+    /// Always in this order, on every page: refresh, search, account.
+    private func topButtons(_ route: Route) -> some View {
+        HStack(spacing: 0) {
+            if showsRefresh(route) {
+                RefreshButton(kinds: route == .discover ? [nav.discoverKind] : nil)
+                    .frame(width: 44, height: 44)
+            }
+            if showsShortcuts(route) {
+                Button { nav.go(.search) } label: {
+                    Image(systemName: "magnifyingglass")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(L("بحث", "Search"))
+                Button { nav.go(.settings) } label: {
+                    Text(String((store.account?.username ?? "M").prefix(1)).uppercased())
+                        .font(.caption.bold())
+                        .frame(width: 26, height: 26)
+                        .background(Color.primary.opacity(0.16), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(L("الإعدادات", "Settings"))
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.body.weight(.semibold))
+        .foregroundStyle(Color.primary)
+        .padding(.horizontal, 4)
+        .bar(Capsule(style: .continuous))
+    }
+
+    private func showsShortcuts(_ route: Route) -> Bool {
+        route.isTab && route != .search && route != .settings
+    }
+
     private func showsRefresh(_ route: Route) -> Bool {
         switch route {
-        case .home, .library, .details, .section, .list: return true
+        case .home, .discover, .library, .details, .section, .list: return true
         default: return false
         }
     }

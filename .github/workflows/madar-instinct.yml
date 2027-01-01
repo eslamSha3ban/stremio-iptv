@@ -2,7 +2,7 @@ name: Madar Instinct (native iPhone)
 
 on:
   push:
-    branches: [madar-instinct]
+    branches: [madar-claude]
   workflow_dispatch:
 
 permissions:
@@ -58,10 +58,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "madar-native-instinct-${{ github.run_number }}" Madar-Instinct.ipa \
+          gh release create "madar-claude-${{ github.run_number }}" Madar-Instinct.ipa \
             --target ${{ github.sha }} \
-            --title "Madar Instinct (native) ${{ github.run_number }}" \
-            --notes "Native SwiftUI build of Madar: Netflix-shaped dock, Liquid Glass on every surface, Home tab, light and dark themes." \
+            --title "Madar 1.1 (${{ github.run_number }})" \
+            --notes "Same button order on every page, no dock in search, one solid colour for the dock, top bar and Discover, version number in Settings." \
             --prerelease
 
       # A throwaway copy that starts signed in with a demo account, so the dock can be photographed.
@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -f dock.png ]; then
-            gh release upload "madar-native-instinct-${{ github.run_number }}" dock.png --clobber
+            gh release upload "madar-claude-${{ github.run_number }}" dock.png --clobber
           else
             echo "No screenshot was captured."
           fi

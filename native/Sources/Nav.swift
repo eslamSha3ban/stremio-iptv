@@ -75,6 +75,8 @@ enum Route: Hashable {
 @MainActor
 final class Nav: ObservableObject {
     @Published var tab: Route = .home
+    /// Kept here so the top bar's refresh button knows which type Discover shows.
+    @Published var discoverKind = Kind.movie
     @Published var paths: [Route: [Route]] = [:]
     /// Bumped by the refresh button so an open series reloads its episodes.
     @Published private(set) var tick = 0

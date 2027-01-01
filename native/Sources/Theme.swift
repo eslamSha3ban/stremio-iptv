@@ -19,6 +19,37 @@ enum Theme {
                           [c(67, 160, 71), c(38, 198, 218)], [c(255, 112, 67), c(236, 64, 122)]]
 }
 
+/// One solid colour for the dock, the top bar and Discover's controls. Glass takes the colour
+/// of whatever scrolls under it; this stays the same everywhere.
+struct BarSurface<S: Shape>: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let shape: S
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                shape.fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.133) : Color.white)
+            }
+            .overlay { shape.stroke(Color.primary.opacity(0.10), lineWidth: 0.8).allowsHitTesting(false) }
+    }
+}
+
+extension ToolbarContent {
+    /// Drops the system's own glass behind a toolbar item, so only BarSurface shows.
+    @ToolbarContentBuilder
+    func ownBackground() -> some ToolbarContent {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
 struct Backdrop: View {
     @Environment(\.colorScheme) private var scheme
     var colors = Theme.home
@@ -54,6 +85,9 @@ extension View {
     /// imitation below that. `tint` overrides the theme's own glass colour.
     func glass<S: Shape>(_ shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
         modifier(GlassSurface(shape: shape, interactive: interactive, tint: tint))
+    }
+    func bar<S: Shape>(_ shape: S) -> some View {
+        modifier(BarSurface(shape: shape))
     }
     func card(_ radius: CGFloat = 18) -> some View {
         glass(RoundedRectangle(cornerRadius: radius, style: .continuous))

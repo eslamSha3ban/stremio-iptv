@@ -4,9 +4,9 @@ import SwiftUI
 struct DiscoverView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var nav: Nav
-    @State private var kind = Kind.movie
     @State private var category: MediaCategory?
 
+    private var kind: Kind { nav.discoverKind }
     private var library: Library { store.libraries[kind] ?? Library() }
     private var items: [MediaItem] {
         guard let category else { return library.items }
@@ -15,11 +15,7 @@ struct DiscoverView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Picker("", selection: $kind) {
-                ForEach(Kind.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
+            kindPicker
             Menu {
                 Button(L("كل الأقسام", "All categories")) { category = nil }
                 ForEach(library.categories) { item in Button(item.name) { category = item } }
@@ -27,8 +23,11 @@ struct DiscoverView: View {
                 Label(category?.name ?? L("كل الأقسام", "All categories"), systemImage: "line.3.horizontal.decrease")
                     .lineLimit(1)
                     .padding(.horizontal, 16).padding(.vertical, 9)
-                    .glass(Capsule(), interactive: true)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.primary)
+                    .bar(Capsule())
             }
+            .tint(Color.primary)
             if store.loading.contains(kind) && library.items.isEmpty {
                 ProgressView().frame(maxHeight: .infinity)
             } else if library.items.isEmpty {
@@ -44,11 +43,32 @@ struct DiscoverView: View {
                     .refreshable { await nav.reload(store, kinds: [kind]) }
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { RefreshButton(kinds: [kind]) }
-        }
         .task(id: kind) { await store.load(kind) }
         .onChange(of: kind) { _, _ in category = nil }
+    }
+
+    /// Live, movies, series: drawn like the dock.
+    private var kindPicker: some View {
+        HStack(spacing: 0) {
+            ForEach(Kind.allCases) { item in
+                let selected = item == kind
+                Button { nav.discoverKind = item } label: {
+                    Text(item.title)
+                        .font(.subheadline.weight(selected ? .semibold : .regular))
+                        .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.55))
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .background {
+                            if selected { Capsule().fill(Color.primary.opacity(0.16)) }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? AccessibilityTraits.isSelected : [])
+            }
+        }
+        .padding(4)
+        .bar(Capsule())
+        .padding(.horizontal)
     }
 }
 

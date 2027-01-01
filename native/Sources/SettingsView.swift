@@ -48,9 +48,21 @@ struct SettingsView: View {
             Section { row(.playback) }
             Section { row(.sync) }
             Section { row(.advanced) }
+            Section {
+            } footer: {
+                Text(version).frame(maxWidth: .infinity)
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+    }
+
+    /// Shows which build is installed: the second number goes up with every GitHub build.
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        let name = info?["CFBundleShortVersionString"] as? String ?? ""
+        let build = info?["CFBundleVersion"] as? String ?? ""
+        return "Madar \(name) (\(build))"
     }
 
     private func row(_ page: SettingsPage, detail: String = "") -> some View {
