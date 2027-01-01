@@ -1,0 +1,145 @@
+name: Madar Stremio Look (native iPhone)
+
+on:
+  push:
+    branches: [madar-stremio-look]
+    paths-ignore: ['madar-payload-*.txt']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image ships Xcode 16.4 as the default; the newest SDK is what the app is built against.
+      - name: Use the newest Xcode
+        run: |
+          set -euo pipefail
+          newest=$(ls -d /Applications/Xcode_*.app \
+            | sed -E 's#^/Applications/Xcode_([0-9]+(\.[0-9]+)*)\.app$#\1 &#' \
+            | sort -V | tail -1 | awk '{print $2}')
+          echo "Using $newest"
+          sudo xcode-select -s "$newest"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - run: brew install xcodegen
+
+      - name: Build
+        working-directory: native
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project Madar.xcodeproj -scheme Madar -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath dd \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} build | tee ../ios.log
+          mkdir Payload
+          cp -R dd/Build/Products/Release-iphoneos/Madar.app Payload/
+          zip -qry ../Madar-Instinct.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Madar-Instinct.ipa
+          path: Madar-Instinct.ipa
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "madar-stremio-look-${{ github.run_number }}" Madar-Instinct.ipa \
+            --target ${{ github.sha }} \
+            --title "Madar — Stremio look ${{ github.run_number }}" \
+            --notes "The native Madar build wearing Stremio's clothes: floating dock with no selection pill, bare top bar, 2.5-up poster rails, Discover with three dropdowns, a detail sheet, a channel page and the play zoom." \
+            --prerelease
+
+      # A throwaway copy that starts signed in with a demo account, so every screen can be
+      # photographed. The pages are opened through -shot* arguments, which only Debug builds read
+      # (see Sources/Shot.swift), and each launch is captured with simctl.
+      - name: Simulator screenshots
+        id: shots
+        continue-on-error: true
+        timeout-minutes: 40
+        run: |
+          set -o pipefail
+          rm -rf preview && cp -R native preview
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('preview/Sources/Store.swift')
+          s = p.read_text()
+          old = 'account = Secrets.load("xtream").flatMap { try? JSONDecoder().decode(Account.self, from: $0) }'
+          new = 'account = Account(server: "http://127.0.0.1:1", username: "eslam", password: "demo")'
+          assert old in s, 'bootstrap line not found'
+          p.write_text(s.replace(old, new))
+          PY
+          mkdir -p shots
+          cd preview
+          xcodegen generate
+          xcodebuild -project Madar.xcodeproj -scheme Madar -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build | tail -20
+          dev=$(xcrun simctl list devices available | awk '/-- iOS/{ios=1} ios && /iPhone/{print; exit}' | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}')
+          echo "Simulator: [$dev]"
+          test -n "$dev"
+          xcrun simctl boot "$dev" || true
+          xcrun simctl bootstatus "$dev" -b || sleep 45
+          xcrun simctl status_bar "$dev" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
+          xcrun simctl install "$dev" sim/Build/Products/Debug-iphonesimulator/Madar.app
+          # A blank capture means the app was not up yet: the file is a few KB and flat, so the
+          # size check catches it and the launch is tried again.
+          shot() {
+            name="$1"; settle="$2"; shift 2
+            for attempt in 1 2 3 4; do
+              xcrun simctl terminate "$dev" com.islam.madar >/dev/null 2>&1 || true
+              sleep 2
+              xcrun simctl launch --terminate-running-process "$dev" com.islam.madar "$@" >/dev/null 2>&1 || true
+              sleep "$settle"
+              xcrun simctl io "$dev" screenshot "../shots/$name.png" >/dev/null 2>&1 || true
+              size=$(stat -f%z "../shots/$name.png" 2>/dev/null || echo 0)
+              echo "$name attempt $attempt: ${size} bytes"
+              if [ "$size" -gt 40000 ]; then return 0; fi
+              sleep 4
+            done
+            echo "::warning::$name never drew a screen"
+          }
+          shot board 11 -shotTab board -shotSeed 1 -lang en
+          shot discover 11 -shotTab discover -shotSeed 1 -lang en
+          shot detail-sheet 11 -shotTab discover -shotSeed 1 -shotSheet movie -lang en
+          shot channel 11 -shotTab discover -shotSeed 1 -shotChannel 1 -lang en
+          shot play-zoom 12 -shotTab discover -shotSeed 1 -shotChannel 1 -shotPlay 1 -shotFreezePlay 1 -lang en
+          shot settings 11 -shotTab settings -shotSeed 1 -lang en
+          shot settings-page 11 -shotSeed 1 -shotPage appearance -lang en
+          shot board-light 11 -shotTab board -shotSeed 1 -shotLight 1 -lang en
+          ls -l ../shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-screenshots
+          path: shots/
+          if-no-files-found: ignore
+
+      - name: Attach the screenshots to the release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if compgen -G "shots/*.png" > /dev/null; then
+            gh release upload "madar-stremio-look-${{ github.run_number }}" shots/*.png --clobber
+          else
+            echo "No screenshots were captured."
+          fi
+
+      - name: Show compile errors
+        if: failure()
+        run: |
+          grep -E "error:" ios.log 2>/dev/null | sort -u | head -15 | while read -r line; do echo "::error::$line"; done
