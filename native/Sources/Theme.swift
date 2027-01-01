@@ -19,18 +19,16 @@ enum Theme {
                           [c(67, 160, 71), c(38, 198, 218)], [c(255, 112, 67), c(236, 64, 122)]]
 }
 
-/// One solid colour for the dock, the top bar and Discover's controls. Glass takes the colour
-/// of whatever scrolls under it; this stays the same everywhere.
+/// Liquid Glass with a heavy tint, shared by the dock, the top bar and Discover's controls,
+/// so their colour hardly moves with whatever scrolls under them.
 struct BarSurface<S: Shape>: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     let shape: S
 
     func body(content: Content) -> some View {
-        content
-            .background {
-                shape.fill(scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.133) : Color.white)
-            }
-            .overlay { shape.stroke(Color.primary.opacity(0.10), lineWidth: 0.8).allowsHitTesting(false) }
+        content.glass(shape, tint: scheme == .dark
+            ? Color(red: 0.11, green: 0.11, blue: 0.133).opacity(0.82)
+            : Color.white.opacity(0.82))
     }
 }
 

@@ -52,7 +52,7 @@ struct MainView: View {
         .onChange(of: nav.tab) { _, tab in opened.insert(tab) }
     }
 
-    /// The floating dock: one solid colour, plain glyphs, the selected one simply brighter.
+    /// The floating dock: tinted glass, plain glyphs, the selected one simply brighter.
     private var dock: some View {
         HStack(spacing: 0) {
             ForEach(Route.tabs, id: \.self) { tab in dockItem(tab) }
