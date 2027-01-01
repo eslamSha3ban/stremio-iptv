@@ -131,6 +131,7 @@ struct Xtream {
         out.cast = str(info["cast"])
         out.year = String(str(info["releasedate"] ?? info["releaseDate"]).prefix(4))
         out.rating = str(info["rating"])
+        out.duration = str(info["duration"])
         out.backdrop = (info["backdrop_path"] as? [Any])?.first.map { str($0) } ?? ""
         return out
     }

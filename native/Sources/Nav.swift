@@ -4,14 +4,14 @@ enum Route: Hashable {
     case home, search, settings, discover, library
     case section(Kind)
     case list(Kind, Filter)
-    case details(MediaItem)
+    case channel(MediaItem)
     case grid(String, [MediaItem])
     case prefs(SettingsPage)
 
     var isTab: Bool {
         switch self {
-        case .home, .search, .settings, .discover, .library, .section: return true
-        case .list, .details, .grid, .prefs: return false
+        case .home, .search, .settings, .discover, .library: return true
+        case .section, .list, .channel, .grid, .prefs: return false
         }
     }
 
@@ -24,7 +24,7 @@ enum Route: Hashable {
         case .settings: return L("الإعدادات", "Settings")
         case .section(let kind): return kind.title
         case .list(_, let filter): return filter.title
-        case .details(let item): return item.name
+        case .channel(let item): return item.name
         case .grid(let title, _): return title
         case .prefs(let page): return page.title
         }
@@ -39,9 +39,20 @@ enum Route: Hashable {
         case .settings: return "gearshape.fill"
         case .section(let kind): return kind.icon
         case .list(let kind, _): return kind.icon
-        case .details(let item): return item.kind.icon
+        case .channel(let item): return item.kind.icon
         case .grid: return "square.grid.2x2"
         case .prefs(let page): return page.icon
+        }
+    }
+
+    /// Outlined glyphs for the floating dock.
+    var dockIcon: String {
+        switch self {
+        case .home: return "house"
+        case .discover: return "safari"
+        case .library: return "books.vertical"
+        case .settings: return "gearshape"
+        default: return icon
         }
     }
 
@@ -51,26 +62,37 @@ enum Route: Hashable {
         case .search: return Theme.search
         case .settings: return Theme.settings
         case .section(let kind), .list(let kind, _): return Theme.colors(kind)
-        case .details(let item): return Theme.colors(item.kind)
+        case .channel(let item): return Theme.colors(item.kind)
         case .grid, .prefs: return Theme.home
         }
     }
 
-    /// Pages reached from the tab bar. Search sits in the top bar instead.
+    /// The four pages the dock offers, in the reference's order.
     static let tabs: [Route] = [.home, .discover, .library, .settings]
 }
 
-/// Each tab has its own system navigation stack, so pushing and going back are the native ones.
+/// Each tab has its own stack, so pushing and going back keep their own history.
 @MainActor
 final class Nav: ObservableObject {
     @Published var tab: Route = .home
     @Published var paths: [Route: [Route]] = [:]
-    /// Bumped by the refresh button so an open series reloads its episodes.
+    /// The film or series whose bottom sheet is open.
+    @Published var sheet: MediaItem?
+    /// Bumped by a refresh so an open series reloads its episodes.
     @Published private(set) var tick = 0
     @Published private(set) var refreshing = false
     @Published var toast = ""
 
     var route: Route { paths[tab]?.last ?? tab }
+
+    /// True when the page on screen was pushed from a tab root.
+    var canGoBack: Bool { !(paths[tab] ?? []).isEmpty }
+
+    func back() {
+        guard var stack = paths[tab], !stack.isEmpty else { return }
+        stack.removeLast()
+        paths[tab] = stack
+    }
 
     static let motion = Animation.easeOut(duration: 0.22)
 
@@ -85,6 +107,10 @@ final class Nav: ObservableObject {
     /// Choosing the tab that is already open returns to its first page.
     func select(_ tab: Route) {
         if tab == self.tab { paths[tab] = [] } else { self.tab = tab }
+    }
+
+    func open(_ item: MediaItem) {
+        if item.kind == .live { go(.channel(item)) } else { sheet = item }
     }
 
     func refresh(_ store: Store, kinds: [Kind]? = nil) {
@@ -104,13 +130,12 @@ final class Nav: ObservableObject {
             switch route {
             case .home: wanted = [.movie, .series]
             case .section(let kind), .list(let kind, _): wanted = [kind]
-            case .details(let item): wanted = [item.kind]
+            case .channel(let item): wanted = [item.kind]
             case .library: wanted = []
             case .search, .settings, .discover, .grid, .prefs: wanted = Kind.allCases
             }
         }
         await Task {
-            if case .details = route { tick += 1 }
             var failure = ""
             for kind in wanted {
                 await store.load(kind, force: true)

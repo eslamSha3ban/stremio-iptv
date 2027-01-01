@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 enum Kind: String, Codable, CaseIterable, Identifiable {
     case live, movie, series
@@ -56,7 +57,18 @@ struct Details {
     var cast = ""
     var year = ""
     var rating = ""
+    var duration = ""
     var backdrop = ""
+}
+
+/// A play that has been asked for but not started: the tile has to grow out of the button first.
+struct PendingPlay: Identifiable {
+    let id = UUID()
+    let video: Playable
+    let queue: [Playable]
+    let rect: CGRect
+    let logo: String
+    let title: String
 }
 
 struct Program: Identifiable {

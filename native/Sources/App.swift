@@ -33,14 +33,14 @@ struct MadarApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     #endif
     @StateObject private var store = Store()
+    @AppStorage("theme") private var theme = "dark"
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(theme == "light" ? .light : .dark)
                 .tint(Theme.accent)
-                .fontDesign(.rounded)
                 #if os(macOS)
                 .frame(minWidth: 900, minHeight: 600)
                 #endif
@@ -118,6 +118,11 @@ struct RootView: View {
                     .id(video.id)
                     .transition(.opacity)
                     .zIndex(1)
+            }
+            // The play zoom sits above everything until the tile has dissolved.
+            if let pending = store.pending {
+                PlayTransitionView(request: pending)
+                    .zIndex(2)
             }
         }
         #if os(iOS)

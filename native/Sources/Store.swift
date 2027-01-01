@@ -19,6 +19,12 @@ final class Store: ObservableObject {
     @Published var playing: Playable?
     /// Channels around the current one, for next / previous.
     @Published var queue: [Playable] = []
+    /// A play waiting on the zoom that grows the tile out of the button.
+    @Published var pending: PendingPlay?
+    #if DEBUG
+    /// Facts handed to the detail sheet by the screenshot build, which has no server.
+    var shotDetails: [String: Details] = [:]
+    #endif
 
     var api: Xtream? { account.map { Xtream(account: $0) } }
 
@@ -143,6 +149,10 @@ final class Store: ObservableObject {
 
     /// Runs in its own task: a view that disappears must not cancel the TMDB requests.
     func buildHome() async {
+        #if DEBUG
+        // The screenshot build has no server; it puts its own rows on screen.
+        if !shotDetails.isEmpty { return }
+        #endif
         await Task {
             let movies = libraries[.movie]?.items ?? [], series = libraries[.series]?.items ?? []
             let key = accountKey, tmdb = Secrets.string("tmdb")
@@ -344,6 +354,22 @@ final class Store: ObservableObject {
     func play(_ video: Playable, queue: [Playable] = []) {
         self.queue = queue
         playing = video
+    }
+
+    /// The same, but through the zoom: the player opens while the tile is still dissolving.
+    func playFrom(_ video: Playable, queue: [Playable] = [], rect: CGRect) {
+        pending = PendingPlay(video: video, queue: queue, rect: rect,
+                              logo: video.item.image, title: video.title)
+    }
+
+    func commitPending() {
+        guard let request = pending else { return }
+        queue = request.queue
+        playing = request.video
+    }
+
+    func finishPending() {
+        pending = nil
     }
 
     /// An episode resumed from the home screen has no list yet; fetch it.

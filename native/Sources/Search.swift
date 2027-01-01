@@ -59,19 +59,26 @@ struct SearchField: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Theme.dimText)
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
+                .font(.system(size: 16))
                 .autocorrectionDisabled()
                 .focused($focused)
             if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.dimText)
+                }
+                .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 11)
-        .glass(Capsule())
-        .padding(.horizontal)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Capsule(style: .continuous).fill(Theme.raised))
+        .overlay(Capsule(style: .continuous).strokeBorder(Theme.line.opacity(0.7), lineWidth: 1))
+        .padding(.horizontal, 16)
         .onAppear { if autofocus { focused = true } }
     }
 }
@@ -85,8 +92,17 @@ struct SearchResults: View {
 
     var body: some View {
         Group {
-            if searching && results.isEmpty { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else { Grid2(items: results) }
+            if searching && results.isEmpty {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if results.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 30)).foregroundStyle(Theme.dimText)
+                    Text(L("مفيش نتايج", "No results")).font(.system(size: 16, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                PosterGrid(items: results)
+            }
         }
         .task(id: query + "|\(items.count)") {
             searching = true
@@ -111,24 +127,39 @@ struct SearchView: View {
 
     var body: some View {
         VStack(spacing: 12) {
+            TopBar()
             SearchField(prompt: L("اسم فيلم، مسلسل أو قناة", "Movie, series or channel"), text: $query, autofocus: true)
-            Picker("", selection: $kind) {
-                Text(L("الكل", "All")).tag(Kind?.none)
-                ForEach(Kind.allCases) { Text($0.title).tag(Kind?.some($0)) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    chip(L("الكل", "All"), on: kind == nil) { kind = nil }
+                    ForEach(Kind.allCases) { item in
+                        chip(item.title, on: kind == item) { kind = item }
+                    }
+                }
+                .padding(.horizontal, 16)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 420)
-            .padding(.horizontal)
             if query.isEmpty {
-                ContentUnavailableView(L("دوّر على أي حاجة", "Find anything"), systemImage: "sparkle.magnifyingglass")
+                VStack(spacing: 10) {
+                    Image(systemName: "sparkle.magnifyingglass")
+                        .font(.system(size: 32))
+                        .foregroundStyle(Theme.dimText)
+                    Text(L("دوّر على أي حاجة", "Find anything"))
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 SearchResults(items: items, query: query)
             }
-            if !store.loading.isEmpty { ProgressView(L("لسه بيحمّل المحتوى…", "Still loading content…")) }
         }
         .task {
             for kind in Kind.allCases { await store.load(kind) }
         }
+    }
+
+    private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Chip(text: title, tint: on ? Theme.accent : nil)
+        }
+        .buttonStyle(.plain)
     }
 }

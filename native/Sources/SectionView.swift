@@ -13,6 +13,7 @@ enum Filter: Hashable {
     }
 }
 
+/// The sections of one kind: a list of rounded rows, the way Settings groups things.
 struct SectionView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var nav: Nav
@@ -22,9 +23,12 @@ struct SectionView: View {
     private var library: Library { store.libraries[kind] ?? Library() }
 
     var body: some View {
-        VStack(spacing: 10) {
-            SearchField(prompt: L("دوّر في ", "Search ") + kind.title, text: $search)
-            content.frame(maxHeight: .infinity)
+        VStack(spacing: 0) {
+            TopBar()
+            VStack(spacing: 12) {
+                SearchField(prompt: L("دوّر في ", "Search ") + kind.title, text: $search)
+                content.frame(maxHeight: .infinity)
+            }
         }
         .task(id: store.account?.username) { await store.load(kind) }
     }
@@ -35,15 +39,16 @@ struct SectionView: View {
             SearchResults(items: library.items, query: search)
         } else if library.items.isEmpty {
             if store.loading.contains(kind) {
-                ProgressView(L("بيحمّل…", "Loading…"))
+                ProgressView(L("بيحمّل…", "Loading…")).frame(maxHeight: .infinity)
             } else {
-                ContentUnavailableView {
-                    Label(L("مفيش محتوى", "Nothing here"), systemImage: kind.icon)
-                } description: {
-                    Text(store.errors[kind] ?? "")
-                } actions: {
-                    Button(L("حاول تاني", "Try again")) { Task { await store.load(kind, force: true) } }
+                VStack(spacing: 12) {
+                    Image(systemName: kind.icon).font(.system(size: 34)).foregroundStyle(Theme.dimText)
+                    Text(L("مفيش محتوى", "Nothing here")).font(.system(size: 17, weight: .semibold))
+                    if let error = store.errors[kind] {
+                        Text(error).font(.footnote).foregroundStyle(Theme.dimText).multilineTextAlignment(.center)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
             categoryList
@@ -53,43 +58,56 @@ struct SectionView: View {
     private var categoryList: some View {
         let counts = Dictionary(grouping: library.items, by: { $0.categoryID }).mapValues { $0.count }
         return ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 12)], spacing: 12) {
-                tile(.all, "square.grid.2x2.fill", library.items.count, 0)
-                tile(.favorites, "heart.fill", store.favorites.filter { $0.kind == kind }.count, 1)
-                if kind != .live { tile(.recent, "sparkles", nil, 2) }
-                ForEach(Array(library.categories.enumerated()), id: \.element.id) { offset, category in
-                    tile(.category(category), kind.icon, counts[category.id] ?? 0, offset + 3)
+            VStack(spacing: 0) {
+                tile(.all, "square.grid.2x2.fill", library.items.count)
+                separator
+                tile(.favorites, "heart.fill", store.favorites.filter { $0.kind == kind }.count)
+                if kind != .live {
+                    separator
+                    tile(.recent, "sparkles", nil)
+                }
+                ForEach(library.categories) { category in
+                    separator
+                    tile(.category(category), kind.icon, counts[category.id] ?? 0)
                 }
             }
-            .padding()
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Theme.line.opacity(0.7), lineWidth: 1))
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 120)
         }
         .refreshable { await nav.reload(store, kinds: [kind]) }
     }
 
-    private func tile(_ filter: Filter, _ icon: String, _ count: Int?, _ number: Int) -> some View {
-        let colors = Theme.palette[number % Theme.palette.count]
-        return Button { nav.go(.list(kind, filter)) } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Image(systemName: icon).font(.title2.bold())
-                    Spacer()
-                    if let count { Text("\(count)").font(.caption.bold()).opacity(0.85) }
+    private var separator: some View {
+        Rectangle().fill(Theme.line.opacity(0.8)).frame(height: 1).padding(.leading, 56)
+    }
+
+    private func tile(_ filter: Filter, _ icon: String, _ count: Int?) -> some View {
+        Button { nav.go(.list(kind, filter)) } label: {
+            HStack(spacing: 13) {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Theme.accent)
+                    .frame(width: 30, height: 30)
+                    .overlay {
+                        Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                    }
+                Text(filter.title).font(.system(size: 16, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 8)
+                if let count {
+                    Text("\(count)").font(.system(size: 14)).foregroundStyle(Theme.dimText)
                 }
-                Text(filter.title)
-                    .font(.subheadline.bold())
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(2, reservesSpace: true)
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.dimText)
             }
-            .foregroundStyle(.white)
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.28)))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .hoverLift()
     }
 }
 
@@ -110,33 +128,12 @@ struct ItemGrid: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            #if os(macOS)
-            Text(filter.title).font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
-            #endif
+        VStack(spacing: 10) {
+            TopBar()
             SearchField(prompt: L("دوّر هنا", "Search here"), text: $search)
-            if search.isEmpty { Grid2(items: items) }
+            if search.isEmpty { PosterGrid(items: items) }
             else { SearchResults(items: items, query: search) }
         }
         .task { await store.load(kind) }
-    }
-}
-
-struct Grid2: View {
-    let items: [MediaItem]
-
-    var body: some View {
-        if items.isEmpty {
-            ContentUnavailableView(L("مفيش نتايج", "No results"), systemImage: "magnifyingglass")
-        } else {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 105, maximum: 170), spacing: 12)], spacing: 16) {
-                    ForEach(items) { item in
-                        ItemLink(item: item, queue: item.kind == .live ? items : []) { Poster(item: item) }
-                    }
-                }
-                .padding()
-            }
-        }
     }
 }

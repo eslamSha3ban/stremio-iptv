@@ -1,32 +1,65 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
+/// The Stremio palette: a near-black canvas, soft grey surfaces, one purple accent.
+/// Every colour is a pair, so the light theme keeps working.
 enum Theme {
-    static let accent = Color(red: 0.48, green: 0.36, blue: 0.96)
+    static let accent = Color(red: 0.478, green: 0.353, blue: 0.973)   // #7A5AF8
 
-    private static func c(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255) }
+    static let bg = dual(0x0A0A0C, 0xF3F3F6)
+    static let surface = dual(0x15151A, 0xFFFFFF)
+    static let raised = dual(0x1D1D23, 0xFFFFFF)
+    static let dockFill = dual(0x1A1A20, 0xFBFBFD)
+    static let line = dual(0x2A2A31, 0xE4E4EA)
+    static let dimText = dual(0x8E8E98, 0x6E6E78)
 
-    static let home = [c(123, 91, 245), c(72, 84, 200)]
-    static let search = [c(0, 184, 169), c(41, 121, 255)]
-    static let settings = [c(88, 101, 242), c(0, 172, 193)]
+    static func dual(_ dark: UInt32, _ light: UInt32) -> Color {
+        #if canImport(UIKit)
+        return Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? rgb(dark) : rgb(light)
+        })
+        #else
+        return rgb(dark)
+        #endif
+    }
+
+    #if canImport(UIKit)
+    static func rgb(_ hex: UInt32) -> UIColor {
+        UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+    #else
+    static func rgb(_ hex: UInt32) -> Color {
+        Color(red: Double((hex >> 16) & 0xFF) / 255,
+              green: Double((hex >> 8) & 0xFF) / 255,
+              blue: Double(hex & 0xFF) / 255)
+    }
+    #endif
+
+    // Tints kept for the pages that colour themselves by content type.
+    static let home = [accent, Color(red: 0.33, green: 0.22, blue: 0.85)]
+    static let search = [Color(red: 0.24, green: 0.42, blue: 0.95), accent]
+    static let settings = [Color(red: 0.36, green: 0.35, blue: 0.95), Color(red: 0.16, green: 0.55, blue: 0.85)]
     static func colors(_ kind: Kind) -> [Color] {
         switch kind {
-        case .live: return [c(255, 82, 82), c(255, 152, 0)]
-        case .movie: return [c(41, 121, 255), c(0, 188, 212)]
-        case .series: return [c(233, 30, 140), c(156, 39, 176)]
+        case .live: return [Color(red: 0.95, green: 0.32, blue: 0.36), Color(red: 0.90, green: 0.53, blue: 0.15)]
+        case .movie: return [Color(red: 0.24, green: 0.47, blue: 0.95), accent]
+        case .series: return [Color(red: 0.72, green: 0.25, blue: 0.85), accent]
         }
     }
     static let palette = [home, colors(.movie), colors(.live), colors(.series), search,
-                          [c(67, 160, 71), c(38, 198, 218)], [c(255, 112, 67), c(236, 64, 122)]]
+                          [Color(red: 0.24, green: 0.62, blue: 0.42), Color(red: 0.15, green: 0.60, blue: 0.68)],
+                          [Color(red: 0.93, green: 0.42, blue: 0.29), Color(red: 0.85, green: 0.25, blue: 0.50)]]
 }
 
 struct Backdrop: View {
     var colors = Theme.home
 
     var body: some View {
-        ZStack {
-            Color(red: 0.047, green: 0.047, blue: 0.063)
-        }
-        .ignoresSafeArea()
+        Theme.bg.ignoresSafeArea()
     }
 }
 
@@ -63,7 +96,7 @@ extension View {
         }
     }
     func card(_ radius: CGFloat = 18) -> some View {
-        glass(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        background(Theme.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
@@ -73,43 +106,86 @@ struct RemoteImage: View {
     var placeholder = "photo"
     /// Longest side in pixels that the picture is decoded at.
     var size = 420
+    /// Only used by the stand-in artwork of the screenshot build.
+    var title = ""
     @State private var loaded: (url: String, image: CGImage)?
 
     var body: some View {
         Group {
-            if let image = ImageCache.cached(url, size) ?? (loaded?.url == url ? loaded?.image : nil) {
+            if url.hasPrefix("shot://") {
+                ShotArt(seed: url, title: title)
+            } else if let image = ImageCache.cached(url, size) ?? (loaded?.url == url ? loaded?.image : nil) {
                 Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
             } else {
                 Image(systemName: placeholder).font(.title).foregroundStyle(.secondary)
             }
         }
         .task(id: url) {
+            guard !url.hasPrefix("shot://") else { return }
             if let image = await ImageCache.load(url, size) { loaded = (url, image) }
         }
     }
 }
 
+/// Stand-in artwork, so the screenshot build shows the shape of a poster without a server.
+/// Nothing in the app the user installs ever asks for a `shot://` picture.
+struct ShotArt: View {
+    let seed: String
+    var title = ""
+
+    private var hue: Double {
+        var value = 5381
+        for byte in seed.utf8 { value = (value &* 33) &+ Int(byte) }
+        return Double(abs(value) % 360) / 360
+    }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(hue: hue, saturation: 0.52, brightness: 0.58),
+                                    Color(hue: (hue + 0.10).truncatingRemainder(dividingBy: 1),
+                                          saturation: 0.72, brightness: 0.28)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            if !title.isEmpty {
+                Text(title)
+                    .font(.system(size: 15, weight: .heavy))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .minimumScaleFactor(0.6)
+                    .padding(10)
+            }
+        }
+    }
+}
+
+/// A card: the poster only, rounded, landscape for channels and portrait for films.
 struct Poster: View {
     @EnvironmentObject var store: Store
     let item: MediaItem
+    var width: CGFloat
+
+    private var ratio: CGFloat { item.kind == .live ? 16.0 / 9.0 : 2.0 / 3.0 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Color.white.opacity(0.06)
-                .aspectRatio(item.kind == .live ? 1.3 : 0.67, contentMode: .fit)
-                .overlay {
-                    RemoteImage(url: item.image, fill: item.kind != .live, placeholder: item.kind.icon)
-                        .padding(item.kind == .live ? 10 : 0)
+        RemoteImage(url: item.image, fill: true, placeholder: item.kind.icon,
+                    size: Int(width * 3), title: item.name)
+            .frame(width: width, height: width / ratio)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Theme.line.opacity(0.55), lineWidth: 0.6)
+            }
+            .overlay(alignment: .topTrailing) {
+                if store.isFavorite(item) {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(6)
+                        .background(Circle().fill(Theme.accent))
+                        .padding(7)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(alignment: .topTrailing) {
-                    if store.isFavorite(item) {
-                        Image(systemName: "heart.fill").foregroundStyle(.pink).padding(6).glass(Circle()).padding(4)
-                    }
-                }
-            Text(item.name).font(.caption).lineLimit(2, reservesSpace: true)
-        }
-        .contentShape(Rectangle())
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -119,7 +195,7 @@ struct FavoriteButton: View {
 
     var body: some View {
         Button { store.toggleFavorite(item) } label: {
-            Label(store.isFavorite(item) ? L("شيل من المفضلة", "Remove from favorites") : L("ضيف للمفضلة", "Add to favorites"),
+            Label(store.isFavorite(item) ? L("شيل من المفضلة", "Remove from library") : L("ضيف للمكتبة", "Add to library"),
                   systemImage: store.isFavorite(item) ? "heart.fill" : "heart")
         }
     }

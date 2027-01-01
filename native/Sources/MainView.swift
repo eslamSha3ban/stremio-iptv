@@ -3,142 +3,113 @@ import SwiftUI
 struct MainView: View {
     @EnvironmentObject var store: Store
     @StateObject private var nav = Nav()
+    @StateObject private var avatar = Avatar()
 
     var body: some View {
-        // The system tab bar and navigation bars carry the real Liquid Glass.
-        TabView(selection: Binding(get: { nav.tab }, set: { nav.select($0) })) {
-            ForEach(Route.tabs, id: \.self) { tab in
-                NavigationStack(path: Binding(get: { nav.paths[tab] ?? [] }, set: { nav.paths[tab] = $0 })) {
-                    page(tab)
-                        .navigationDestination(for: Route.self) { page($0) }
+        ZStack(alignment: .bottom) {
+            Theme.bg.ignoresSafeArea()
+
+            TabView(selection: Binding(get: { nav.tab }, set: { nav.select($0) })) {
+                ForEach(Route.tabs, id: \.self) { tab in
+                    NavigationStack(path: path(tab)) {
+                        page(tab)
+                            .navigationDestination(for: Route.self) { page($0) }
+                    }
+                    .toolbar(.hidden, for: .tabBar)
+                    .tag(tab)
                 }
-                .tabItem { Label(tab.title, systemImage: tab.icon) }
-                .tag(tab)
             }
-        }
-        .tint(Theme.accent)
-        .overlay(alignment: .bottom) {
+            .tint(Theme.accent)
+
+            // The dock floats over the page; content scrolls underneath it.
+            if !nav.canGoBack {
+                Dock()
+                    .transition(.opacity)
+            }
+
             if !nav.toast.isEmpty {
-                Text(nav.toast).font(.callout.bold())
-                    .padding(.horizontal, 18).padding(.vertical, 10)
-                    .glass(Capsule())
-                    .padding(.bottom, 90)
+                Text(nav.toast)
+                    .font(.system(size: 14, weight: .semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(Theme.raised))
+                    .overlay(Capsule().strokeBorder(Theme.line.opacity(0.7), lineWidth: 1))
+                    .padding(.bottom, 92)
                     .transition(.opacity)
             }
         }
         .animation(Nav.motion, value: nav.toast)
+        .animation(Nav.motion, value: nav.canGoBack)
+        .sheet(item: Binding(get: { nav.sheet }, set: { nav.sheet = $0 })) { item in
+            DetailSheet(item: item)
+                .environmentObject(store)
+                .environmentObject(nav)
+        }
         .environmentObject(nav)
+        .environmentObject(avatar)
+        #if DEBUG
+        .task { Shot.apply(nav: nav, store: store, avatar: avatar) }
+        #endif
     }
 
-    private func page(_ route: Route) -> some View {
-        ZStack {
-            Backdrop()
-            content(route)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .navigationTitle(route.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if route == .home {
-                ToolbarItem(placement: .topBarLeading) {
-                    Image(systemName: "sparkle").font(.headline).foregroundStyle(Theme.accent)
-                }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if showsRefresh(route) { RefreshButton() }
-                if route.isTab && route != .search && route != .settings {
-                    Button { nav.go(.search) } label: { Image(systemName: "magnifyingglass") }
-                        .accessibilityLabel(L("بحث", "Search"))
-                    Button { nav.go(.settings) } label: {
-                        Text(String((store.account?.username ?? "M").prefix(1)).uppercased())
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(Theme.accent, in: Circle())
-                    }
-                    .accessibilityLabel(L("الإعدادات", "Settings"))
-                }
-            }
-        }
-    }
-
-    /// Discover adds its own button, because only it knows which type is picked.
-    private func showsRefresh(_ route: Route) -> Bool {
-        switch route {
-        case .home, .library, .details, .section, .list: return true
-        default: return false
-        }
+    private func path(_ tab: Route) -> Binding<[Route]> {
+        Binding(get: { nav.paths[tab] ?? [] }, set: { nav.paths[tab] = $0 })
     }
 
     @ViewBuilder
-    private func content(_ route: Route) -> some View {
-        switch route {
-        case .home: HomeView()
-        case .discover: DiscoverView()
-        case .library: LibraryView()
-        case .search: SearchView()
-        case .settings: SettingsView()
-        case .grid(_, let items): Grid2(items: items)
-        case .prefs(let page): SettingsPageView(page: page)
-        case .section(let kind): SectionView(kind: kind)
-        case .list(let kind, let filter): ItemGrid(kind: kind, filter: filter)
-        case .details(let item): DetailsView(item: item)
+    private func page(_ route: Route) -> some View {
+        Group {
+            switch route {
+            case .home: HomeView()
+            case .discover: DiscoverView()
+            case .library: LibraryView()
+            case .search: SearchView()
+            case .settings: SettingsView()
+            case .grid(let title, let items): GridPage(title: title, items: items)
+            case .prefs(let page): SettingsPageView(page: page)
+            case .section(let kind): SectionView(kind: kind)
+            case .list(let kind, let filter): ItemGrid(kind: kind, filter: filter)
+            case .channel(let item): ChannelView(item: item)
+            }
         }
+        .background(Theme.bg)
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
-struct RefreshButton: View {
-    @EnvironmentObject var store: Store
-    @EnvironmentObject var nav: Nav
-    var kinds: [Kind]?
-
-    var body: some View {
-        Button { nav.refresh(store, kinds: kinds) } label: {
-            if nav.refreshing { ProgressView().controlSize(.small) }
-            else { Image(systemName: "arrow.clockwise") }
-        }
-        .disabled(nav.refreshing)
-        .accessibilityLabel(L("هات الجديد", "Check for new content"))
-    }
-}
-
-/// Destination for any item: series and movies get a details page.
+/// Destination for any card: a channel opens its own page, a film or series its sheet.
 struct ItemLink<Content: View>: View {
-    @EnvironmentObject var store: Store
     @EnvironmentObject var nav: Nav
     let item: MediaItem
-    var queue: [MediaItem] = []
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        Button(action: open, label: content)
+        Button { nav.open(item) } label: { content() }
             .buttonStyle(.plain)
             .hoverLift()
             .contextMenu { FavoriteButton(item: item) }
     }
-
-    private func open() {
-        if item.kind != .live { nav.go(.details(item)) }
-        else if let video = store.playable(item) {
-            store.play(video, queue: queue.compactMap { store.playable($0) })
-        }
-    }
 }
 
+/// A landscape card with the progress bar Stremio puts along the bottom edge.
 struct ContinueCard: View {
     let saved: WatchProgress
+    var width: CGFloat
 
     var body: some View {
-        VStack(spacing: 8) {
-            Color.white.opacity(0.06)
-                .frame(width: 124, height: 185)
-                .overlay { RemoteImage(url: saved.item.image, placeholder: saved.item.kind.icon) }
-                .overlay(alignment: .bottom) {
-                    ProgressView(value: saved.fraction).tint(.white).padding(8)
+        RemoteImage(url: saved.item.image, fill: true, placeholder: saved.item.kind.icon,
+                    size: Int(width * 3), title: saved.title)
+            .frame(width: width, height: width * 9 / 16)
+            .overlay(alignment: .bottom) {
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(.white.opacity(0.22)).frame(height: 3)
+                    Rectangle().fill(Theme.accent).frame(width: width * saved.fraction, height: 3)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            Text(saved.title).font(.caption).lineLimit(1)
-        }
-        .frame(width: 124)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Theme.line.opacity(0.55), lineWidth: 0.6)
+            }
     }
 }

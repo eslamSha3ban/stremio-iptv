@@ -12,32 +12,46 @@ struct LoginView: View {
         ZStack {
             Backdrop()
             ScrollView {
-                VStack(spacing: 16) {
-                    Image(systemName: "play.tv.fill").font(.system(size: 60)).foregroundStyle(Theme.accent)
-                    Text("Madar").font(.largeTitle.bold())
-                    Text(L("سجّل دخول بحساب Xtream", "Sign in with your Xtream account")).foregroundStyle(.secondary)
-                    field { TextField(L("رابط السيرفر (http://host:port)", "Server URL (http://host:port)"), text: $server) }
-                    field { TextField(L("اسم المستخدم", "Username"), text: $username) }
-                    field { SecureField(L("كلمة السر", "Password"), text: $password) }
+                VStack(spacing: 18) {
+                    AppLogo(size: 64)
+                        .padding(.top, 30)
+                    Text("Madar").font(.system(size: 30, weight: .bold))
+                    Text(L("سجّل دخول بحساب Xtream", "Sign in with your Xtream account"))
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.dimText)
+                    VStack(spacing: 0) {
+                        field { TextField(L("رابط السيرفر (http://host:port)", "Server URL (http://host:port)"), text: $server) }
+                        SettingsSep()
+                        field { TextField(L("اسم المستخدم", "Username"), text: $username) }
+                        SettingsSep()
+                        field { SecureField(L("كلمة السر", "Password"), text: $password) }
+                    }
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Theme.line.opacity(0.7), lineWidth: 1))
                     if !error.isEmpty {
-                        Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+                        Text(error)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
                     }
                     Button(action: submit) {
                         Group {
-                            if busy { ProgressView() } else { Text(L("دخول", "Sign in")).bold() }
+                            if busy { ProgressView().tint(.white) }
+                            else { Text(L("دخول", "Sign in")).font(.system(size: 16, weight: .bold)) }
                         }
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .contentShape(Rectangle())
+                        .padding(.vertical, 15)
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .background(Theme.accent.opacity(0.85), in: Capsule())
+                    .background(Capsule().fill(Theme.accent))
                     .disabled(busy || server.isEmpty)
                 }
                 .frame(maxWidth: 420)
-                .padding(24)
+                .padding(20)
                 .frame(maxWidth: .infinity)
-                .padding(.top, 40)
             }
         }
     }
@@ -45,12 +59,12 @@ struct LoginView: View {
     private func field<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
             .textFieldStyle(.plain)
+            .font(.system(size: 16))
             .autocorrectionDisabled()
             #if os(iOS)
             .textInputAutocapitalization(.never)
             #endif
             .padding(14)
-            .card(16)
             .onSubmit(submit)
     }
 
