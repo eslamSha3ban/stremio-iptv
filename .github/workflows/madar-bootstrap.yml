@@ -1,0 +1,50 @@
+name: Madar payload
+
+# The branch's sources arrive as a packed payload: this unpacks it over the tree, commits it and
+# starts the build. Nothing here runs in the app.
+on:
+  push:
+    branches: [madar-stremio-look]
+    paths: ['madar-payload-*.txt']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: madar-stremio-look
+          fetch-depth: 0
+      - name: Unpack the payload over the tree
+        run: |
+          set -euo pipefail
+          ls -l madar-payload-*.txt
+          for file in $(ls madar-payload-*.txt | sort); do
+            echo "unpacking $file"
+            tr -d '\n' < "$file" | base64 -d | gunzip | tar -x -C .
+            rm -f "$file"
+          done
+          git status --short
+      - name: Commit
+        run: |
+          set -euo pipefail
+          git config user.name "Madar build"
+          git config user.email "noreply@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m "Madar: the Stremio-look rebuild (unpacked from the payload)"
+            git push origin HEAD:madar-stremio-look
+          fi
+      - name: Start the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run madar-stremio-look.yml --ref madar-stremio-look
