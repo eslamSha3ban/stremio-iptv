@@ -5,6 +5,7 @@ enum Theme {
 
     private static func c(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255) }
 
+    static let idle = Color.primary.opacity(0.45)
     static let home = [c(123, 91, 245), c(72, 84, 200)]
     static let search = [c(0, 184, 169), c(41, 121, 255)]
     static let settings = [c(88, 101, 242), c(0, 172, 193)]
@@ -17,6 +18,42 @@ enum Theme {
     }
     static let palette = [home, colors(.movie), colors(.live), colors(.series), search,
                           [c(67, 160, 71), c(38, 198, 218)], [c(255, 112, 67), c(236, 64, 122)]]
+}
+
+struct DarkGlass<S: Shape>: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let shape: S
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            content.glassEffect(
+                Glass.clear.tint(scheme == .dark ? Color.black.opacity(0.62) : Color.white.opacity(0.7)).interactive(),
+                in: shape)
+        } else {
+            content.glass(shape)
+        }
+        #else
+        content.glass(shape)
+        #endif
+    }
+}
+
+extension ToolbarContent {
+    /// Drops the system's own glass behind a toolbar item, so only ours shows.
+    @ToolbarContentBuilder
+    func ownBackground() -> some ToolbarContent {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
 }
 
 struct Backdrop: View {
@@ -55,18 +92,9 @@ extension View {
     func glass<S: Shape>(_ shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
         modifier(GlassSurface(shape: shape, interactive: interactive, tint: tint))
     }
-    /// The system's own Liquid Glass, untinted, reacting to touch. Frosted below iOS 26.
-    @ViewBuilder
+    /// Clear Liquid Glass under a fixed black tint, so posters behind never turn it pale.
     func liquidGlass<S: Shape>(_ shape: S) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, macOS 26.0, *) {
-            glassEffect(.regular.interactive(), in: shape)
-        } else {
-            glass(shape)
-        }
-        #else
-        glass(shape)
-        #endif
+        modifier(DarkGlass(shape: shape))
     }
     func card(_ radius: CGFloat = 18) -> some View {
         glass(RoundedRectangle(cornerRadius: radius, style: .continuous))

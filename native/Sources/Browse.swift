@@ -36,14 +36,22 @@ struct DiscoverView: View {
         .onChange(of: kind) { _, _ in category = nil }
     }
 
-    /// The system segmented control and the category menu, both on Liquid Glass.
+    /// The type switcher and the category menu, on the same glass as the dock.
     private var controls: some View {
         VStack(spacing: 10) {
-            Picker("", selection: $nav.discoverKind) {
-                ForEach(Kind.allCases) { Text($0.title).tag($0) }
+            HStack(spacing: 0) {
+                ForEach(Kind.allCases) { item in
+                    Button { nav.discoverKind = item } label: {
+                        Text(item.title)
+                            .font(.subheadline.weight(item == kind ? .semibold : .regular))
+                            .foregroundStyle(item == kind ? Color.primary : Theme.idle)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(item == kind ? AccessibilityTraits.isSelected : [])
+                }
             }
-            .pickerStyle(.segmented)
-            .padding(4)
             .liquidGlass(Capsule())
             .padding(.horizontal)
             Menu {

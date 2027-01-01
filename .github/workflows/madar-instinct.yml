@@ -61,7 +61,7 @@ jobs:
           gh release create "madar-claude-${{ github.run_number }}" Madar-Instinct.ipa \
             --target ${{ github.sha }} \
             --title "Madar 1.1 (${{ github.run_number }})" \
-            --notes "Same button order on every page, no dock in search, system Liquid Glass tab bar that shrinks on scroll, system top bar and Discover controls, own back button, version number in Settings." \
+            --notes "Same button order on every page, no dock in search, thin fixed dock, dark glass on dock, top bar and Discover, version number in Settings." \
             --prerelease
 
       # A throwaway copy that starts signed in with a demo account, so the dock can be photographed.
