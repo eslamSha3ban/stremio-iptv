@@ -32,6 +32,7 @@ struct PlayTransitionView: View {
                 Color.black.opacity(shade).ignoresSafeArea()
                 RemoteImage(url: request.logo, fill: false, placeholder: "tv", size: 360, title: request.title)
                     .frame(width: 104, height: 104)
+                    .offset(y: -size.height * 0.26)
                     .opacity(logoAlpha)
                 RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .fill(Theme.accent)

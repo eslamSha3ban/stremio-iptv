@@ -73,9 +73,9 @@ struct TopBar: View {
                         .accessibilityLabel(L("مشاركة", "Share"))
                 }
                 if !pushed {
+                    avatarButton
                     circleButton("magnifyingglass") { nav.go(.search) }
                         .accessibilityLabel(L("بحث", "Search"))
-                    avatarButton
                 }
             }
         }
@@ -244,7 +244,7 @@ struct DropdownCapsule: View {
             }
             .font(.system(size: 15, weight: .medium))
             .foregroundStyle(.primary)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
             .padding(.vertical, 11)
             .background(Capsule(style: .continuous).fill(Theme.raised))
             .overlay(Capsule(style: .continuous).strokeBorder(Theme.line.opacity(0.7), lineWidth: 1))

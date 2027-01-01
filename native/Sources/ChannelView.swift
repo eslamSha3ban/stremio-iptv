@@ -97,17 +97,20 @@ struct ChannelView: View {
                     .foregroundStyle(Theme.dimText)
             }
             Spacer(minLength: 8)
-            Button(action: play) {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Theme.accent))
-                    .contentShape(Circle())
+            GeometryReader { proxy in
+                Button { play(from: proxy.frame(in: .global)) } label: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Theme.accent))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("شغّل", "Play"))
+                .onAppear { playFrame = proxy.frame(in: .global) }
             }
-            .buttonStyle(.plain)
-            .readFrame { playFrame = $0 }
-            .accessibilityLabel(L("شغّل", "Play"))
+            .frame(width: 34, height: 34)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -116,12 +119,12 @@ struct ChannelView: View {
             .strokeBorder(Theme.line.opacity(0.7), lineWidth: 1))
         .padding(.horizontal, 16)
         .contentShape(Rectangle())
-        .onTapGesture { play() }
+        .onTapGesture { play(from: playFrame) }
     }
 
-    private func play() {
+    private func play(from rect: CGRect) {
         guard let video = store.playable(item) else { return }
-        store.playFrom(video, queue: [], rect: playFrame)
+        store.playFrom(video, queue: [], rect: rect)
     }
 
     private func loadGuide() async {

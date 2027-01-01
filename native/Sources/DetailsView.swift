@@ -107,20 +107,22 @@ struct DetailSheet: View {
 
     private var playRow: some View {
         HStack(spacing: 10) {
-            Button(action: play) {
-                HStack(spacing: 8) {
-                    Image(systemName: "play.fill").font(.system(size: 15, weight: .bold))
-                    Text(resumable ? L("كمّل المشاهدة", "Resume") : L("شغّل", "Play"))
-                        .font(.system(size: 16, weight: .bold))
+            GeometryReader { proxy in
+                Button { play(from: proxy.frame(in: .global)) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill").font(.system(size: 15, weight: .bold))
+                        Text(resumable ? L("كمّل المشاهدة", "Resume") : L("شغّل", "Play"))
+                            .font(.system(size: 16, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Capsule().fill(Theme.accent))
+                    .contentShape(Capsule())
                 }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 15)
-                .background(Capsule().fill(Theme.accent))
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .onAppear { playFrame = proxy.frame(in: .global) }
             }
-            .buttonStyle(.plain)
-            .readFrame { playFrame = $0 }
+            .frame(height: 50)
 
             iconButton(store.isFavorite(item) ? "heart.fill" : "heart") { store.toggleFavorite(item) }
             ShareLink(item: item.name) { iconLabel("square.and.arrow.up") }
@@ -206,18 +208,17 @@ struct DetailSheet: View {
         return text
     }
 
-    private func play() {
+    private func play(from rect: CGRect) {
         guard let video = currentVideo() else { return }
-        start(video, queue: currentQueue())
+        start(video, queue: currentQueue(), rect: rect)
     }
 
     private func playEpisode(_ episode: Episode) {
         guard let video = store.playable(episode, of: item) else { return }
-        start(video, queue: episodes.compactMap { store.playable($0, of: item) })
+        start(video, queue: episodes.compactMap { store.playable($0, of: item) }, rect: playFrame)
     }
 
-    private func start(_ video: Playable, queue: [Playable]) {
-        let rect = playFrame
+    private func start(_ video: Playable, queue: [Playable], rect: CGRect) {
         dismiss()
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 160_000_000)

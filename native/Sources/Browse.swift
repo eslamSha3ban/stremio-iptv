@@ -49,6 +49,7 @@ struct DiscoverView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 4)
         }
+        .defaultScrollAnchor(.leading)
     }
 
     private func capsule(_ id: String, _ title: String) -> some View {
