@@ -19,35 +19,6 @@ enum Theme {
                           [c(67, 160, 71), c(38, 198, 218)], [c(255, 112, 67), c(236, 64, 122)]]
 }
 
-/// Liquid Glass with a heavy tint, shared by the dock, the top bar and Discover's controls,
-/// so their colour hardly moves with whatever scrolls under them.
-struct BarSurface<S: Shape>: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
-    let shape: S
-
-    func body(content: Content) -> some View {
-        content.glass(shape, tint: scheme == .dark
-            ? Color(red: 0.11, green: 0.11, blue: 0.133).opacity(0.82)
-            : Color.white.opacity(0.82))
-    }
-}
-
-extension ToolbarContent {
-    /// Drops the system's own glass behind a toolbar item, so only BarSurface shows.
-    @ToolbarContentBuilder
-    func ownBackground() -> some ToolbarContent {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, macOS 26.0, *) {
-            sharedBackgroundVisibility(.hidden)
-        } else {
-            self
-        }
-        #else
-        self
-        #endif
-    }
-}
-
 struct Backdrop: View {
     @Environment(\.colorScheme) private var scheme
     var colors = Theme.home
@@ -84,8 +55,18 @@ extension View {
     func glass<S: Shape>(_ shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
         modifier(GlassSurface(shape: shape, interactive: interactive, tint: tint))
     }
-    func bar<S: Shape>(_ shape: S) -> some View {
-        modifier(BarSurface(shape: shape))
+    /// The system's own Liquid Glass, untinted, reacting to touch. Frosted below iOS 26.
+    @ViewBuilder
+    func liquidGlass<S: Shape>(_ shape: S) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            glassEffect(.regular.interactive(), in: shape)
+        } else {
+            glass(shape)
+        }
+        #else
+        glass(shape)
+        #endif
     }
     func card(_ radius: CGFloat = 18) -> some View {
         glass(RoundedRectangle(cornerRadius: radius, style: .continuous))

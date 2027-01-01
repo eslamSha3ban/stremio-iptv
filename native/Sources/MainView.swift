@@ -3,11 +3,7 @@ import SwiftUI
 struct MainView: View {
     @EnvironmentObject var store: Store
     @StateObject private var nav = Nav()
-    /// A tab is built the first time it is opened, so nothing loads behind the user's back.
-    @State private var opened: Set<Route> = [.home]
-    /// The selection pill travels between dock items with this.
-    @Namespace private var dockSelection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("lang") private var language = "ar"
 
     var body: some View {
         root
@@ -27,87 +23,18 @@ struct MainView: View {
         }
     }
 
-    #if os(macOS)
-    /// The system tab bar, which carries the real Liquid Glass.
+    /// The system tab bar on every platform: the real Liquid Glass, with the lens that slides between items.
     private var root: some View {
         TabView(selection: Binding(get: { nav.tab }, set: { nav.select($0) })) {
             ForEach(Route.tabs, id: \.self) { tab in stack(tab) }
         }
         .tint(Theme.accent)
+        #if os(iOS)
+        // It shrinks while scrolling down and comes back going up, with every item still showing.
+        .onAppear { DockShrink.shared.install() }
+        .onChange(of: nav.route) { _, _ in DockShrink.shared.set(small: false) }
+        #endif
     }
-    #else
-    /// Our own dock, shaped like Netflix's: a narrow glass capsule set in from both edges.
-    private var root: some View {
-        ZStack(alignment: .bottom) {
-            ForEach(Route.tabs.filter { opened.contains($0) }, id: \.self) { tab in
-                stack(tab)
-                    .opacity(tab == nav.tab ? 1 : 0)
-                    .allowsHitTesting(tab == nav.tab)
-                    .accessibilityHidden(tab != nav.tab)
-                    .zIndex(tab == nav.tab ? 1 : 0)
-            }
-            // Search has the keyboard and its own back button, so the dock steps aside.
-            if nav.route != .search { dock }
-        }
-        .onChange(of: nav.tab) { _, tab in opened.insert(tab) }
-    }
-
-    /// The floating dock: tinted glass, plain glyphs, the selected one simply brighter.
-    private var dock: some View {
-        HStack(spacing: 0) {
-            ForEach(Route.tabs, id: \.self) { tab in dockItem(tab) }
-        }
-        .frame(height: 62)
-        .bar(Capsule(style: .continuous))
-        .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
-        .padding(.horizontal, 44)
-        .padding(.bottom, 6)
-        // Above the tab stacks, which carry a zIndex of their own and would hide it.
-        .zIndex(2)
-    }
-
-    private func dockItem(_ tab: Route) -> some View {
-        let selected = nav.tab == tab
-        return Button {
-            withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : Nav.motion) { nav.select(tab) }
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: tab.dockIcon)
-                    .font(.system(size: 19, weight: selected ? .semibold : .regular))
-                Text(tab.title)
-                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.55))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .background {
-                if selected { selectionPill }
-            }
-        }
-        .buttonStyle(.plain)
-        .animation(Nav.motion, value: selected)
-        .accessibilityLabel(tab.title)
-        .accessibilityAddTraits(selected ? AccessibilityTraits.isSelected : [])
-    }
-    /// The selection pill: glass inside the dock's glass, travelling between items.
-    @ViewBuilder
-    private var selectionPill: some View {
-        let pill = Capsule(style: .continuous)
-            .fill(Color.primary.opacity(0.16))
-            .overlay {
-                Capsule(style: .continuous).stroke(.white.opacity(0.10), lineWidth: 0.8)
-            }
-            .padding(.vertical, 4)
-            .padding(.horizontal, 2)
-        if reduceMotion {
-            pill
-        } else {
-            pill.matchedGeometryEffect(id: "dockSelection", in: dockSelection)
-        }
-    }
-    #endif
 
     private func stack(_ tab: Route) -> some View {
         NavigationStack(path: Binding(get: { nav.paths[tab] ?? [] }, set: { nav.paths[tab] = $0 })) {
@@ -126,52 +53,51 @@ struct MainView: View {
         }
         .navigationTitle(route.title)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isPushed(route))
+        .toolbar(route == .search ? .hidden : .automatic, for: .tabBar)
         .toolbar {
+            if isPushed(route) {
+                ToolbarItem(placement: .topBarLeading) { backButton }
+            }
             if route == .home {
                 ToolbarItem(placement: .topBarLeading) {
                     Image(systemName: "sparkle").font(.headline)
-                        .frame(width: 44, height: 44)
-                        .bar(Circle())
                 }
-                .ownBackground()
             }
-            if showsRefresh(route) || showsShortcuts(route) {
-                ToolbarItem(placement: .topBarTrailing) { topButtons(route) }
-                    .ownBackground()
+            // Always in this order, on every page: refresh, search, account.
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if showsRefresh(route) {
+                    RefreshButton(kinds: route == .discover ? [nav.discoverKind] : nil)
+                        .tint(Color.primary)
+                }
+                if showsShortcuts(route) {
+                    Button { nav.go(.search) } label: { Image(systemName: "magnifyingglass") }
+                        .tint(Color.primary)
+                        .accessibilityLabel(L("بحث", "Search"))
+                    Button { nav.go(.settings) } label: {
+                        Text(String((store.account?.username ?? "M").prefix(1)).uppercased())
+                            .font(.caption.bold())
+                            .foregroundStyle(Color.primary)
+                            .frame(width: 26, height: 26)
+                            .background(Color.primary.opacity(0.16), in: Circle())
+                    }
+                    .accessibilityLabel(L("الإعدادات", "Settings"))
+                }
             }
         }
     }
 
-    /// Always in this order, on every page: refresh, search, account.
-    private func topButtons(_ route: Route) -> some View {
-        HStack(spacing: 0) {
-            if showsRefresh(route) {
-                RefreshButton(kinds: route == .discover ? [nav.discoverKind] : nil)
-                    .frame(width: 44, height: 44)
-            }
-            if showsShortcuts(route) {
-                Button { nav.go(.search) } label: {
-                    Image(systemName: "magnifyingglass")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(L("بحث", "Search"))
-                Button { nav.go(.settings) } label: {
-                    Text(String((store.account?.username ?? "M").prefix(1)).uppercased())
-                        .font(.caption.bold())
-                        .frame(width: 26, height: 26)
-                        .background(Color.primary.opacity(0.16), in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(L("الإعدادات", "Settings"))
-            }
+    private func isPushed(_ route: Route) -> Bool { !Route.tabs.contains(route) }
+
+    /// Our own back button: the system one took its arrow from the bundle's language (Arabic),
+    /// not from the one picked in the app. chevron.left and .right never mirror themselves.
+    private var backButton: some View {
+        Button { _ = nav.paths[nav.tab]?.popLast() } label: {
+            Image(systemName: language == "en" ? "chevron.left" : "chevron.right")
+                .font(.body.weight(.semibold))
         }
-        .buttonStyle(.plain)
-        .font(.body.weight(.semibold))
-        .foregroundStyle(Color.primary)
-        .padding(.horizontal, 4)
-        .bar(Capsule(style: .continuous))
+        .tint(Color.primary)
+        .accessibilityLabel(L("رجوع", "Back"))
     }
 
     private func showsShortcuts(_ route: Route) -> Bool {

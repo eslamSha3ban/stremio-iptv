@@ -10,27 +10,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         if UIDevice.current.userInterfaceIdiom == .pad { Self.orientations = .all }
-        Self.applyDirection(UserDefaults.standard.string(forKey: "lang") ?? "ar")
         return true
     }
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         Self.orientations
-    }
-
-    /// UIKit takes its direction from the app's bundle (Arabic), not from the language picked
-    /// inside the app, which left the back arrow pointing the wrong way in English.
-    static func applyDirection(_ language: String) {
-        let english = language == "en"
-        let attribute: UISemanticContentAttribute = english ? .forceLeftToRight : .forceRightToLeft
-        UIView.appearance().semanticContentAttribute = attribute
-        UINavigationBar.appearance().semanticContentAttribute = attribute
-        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-            for window in scene.windows {
-                window.traitOverrides.layoutDirection = english ? .leftToRight : .rightToLeft
-                window.semanticContentAttribute = attribute
-            }
-        }
     }
 
     /// Rotates the screen from code, so it works even with the system rotation lock on.
@@ -83,10 +67,6 @@ struct RootView: View {
             .id(language)
             .environment(\.layoutDirection, language == "en" ? .leftToRight : .rightToLeft)
             .environment(\.locale, Locale(identifier: language))
-            #if os(iOS)
-            .onAppear { AppDelegate.applyDirection(language) }
-            .onChange(of: language) { _, value in AppDelegate.applyDirection(value) }
-            #endif
             .task { await store.syncNow() }
             .onChange(of: phase) { _, value in
                 if value == .active {

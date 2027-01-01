@@ -14,22 +14,9 @@ struct DiscoverView: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            kindPicker
-            Menu {
-                Button(L("كل الأقسام", "All categories")) { category = nil }
-                ForEach(library.categories) { item in Button(item.name) { category = item } }
-            } label: {
-                Label(category?.name ?? L("كل الأقسام", "All categories"), systemImage: "line.3.horizontal.decrease")
-                    .lineLimit(1)
-                    .padding(.horizontal, 16).padding(.vertical, 9)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.primary)
-                    .bar(Capsule())
-            }
-            .tint(Color.primary)
+        Group {
             if store.loading.contains(kind) && library.items.isEmpty {
-                ProgressView().frame(maxHeight: .infinity)
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if library.items.isEmpty {
                 ContentUnavailableView {
                     Label(L("مفيش محتوى", "Nothing here"), systemImage: kind.icon)
@@ -43,32 +30,36 @@ struct DiscoverView: View {
                     .refreshable { await nav.reload(store, kinds: [kind]) }
             }
         }
+        // An inset, not a row above the grid, so the posters pass behind the glass.
+        .safeAreaInset(edge: .top, spacing: 0) { controls }
         .task(id: kind) { await store.load(kind) }
         .onChange(of: kind) { _, _ in category = nil }
     }
 
-    /// Live, movies, series: drawn like the dock.
-    private var kindPicker: some View {
-        HStack(spacing: 0) {
-            ForEach(Kind.allCases) { item in
-                let selected = item == kind
-                Button { nav.discoverKind = item } label: {
-                    Text(item.title)
-                        .font(.subheadline.weight(selected ? .semibold : .regular))
-                        .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.55))
-                        .frame(maxWidth: .infinity, minHeight: 34)
-                        .background {
-                            if selected { Capsule().fill(Color.primary.opacity(0.16)) }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? AccessibilityTraits.isSelected : [])
+    /// The system segmented control and the category menu, both on Liquid Glass.
+    private var controls: some View {
+        VStack(spacing: 10) {
+            Picker("", selection: $nav.discoverKind) {
+                ForEach(Kind.allCases) { Text($0.title).tag($0) }
             }
+            .pickerStyle(.segmented)
+            .padding(4)
+            .liquidGlass(Capsule())
+            .padding(.horizontal)
+            Menu {
+                Button(L("كل الأقسام", "All categories")) { category = nil }
+                ForEach(library.categories) { item in Button(item.name) { category = item } }
+            } label: {
+                Label(category?.name ?? L("كل الأقسام", "All categories"), systemImage: "line.3.horizontal.decrease")
+                    .lineLimit(1)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.primary)
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .liquidGlass(Capsule())
+            }
+            .tint(Color.primary)
         }
-        .padding(4)
-        .bar(Capsule())
-        .padding(.horizontal)
+        .padding(.vertical, 8)
     }
 }
 
