@@ -151,13 +151,13 @@ struct MenuRow: View {
     let color: Color
     let title: String
     let value: String
-    let options: [(String, String)]
+    let options: [(id: String, title: String)]
     var pick: (String) -> Void
 
     var body: some View {
         Menu {
-            ForEach(options, id: \.0) { option in
-                Button(option.1) { pick(option.0) }
+            ForEach(options, id: \.id) { option in
+                Button(option.title) { pick(option.id) }
             }
         } label: {
             HStack(spacing: 13) {

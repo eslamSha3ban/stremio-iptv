@@ -219,7 +219,8 @@ struct DetailSheet: View {
     private func start(_ video: Playable, queue: [Playable]) {
         let rect = playFrame
         dismiss()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 160_000_000)
             store.playFrom(video, queue: queue, rect: rect)
         }
     }

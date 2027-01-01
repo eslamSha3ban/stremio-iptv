@@ -55,15 +55,16 @@ struct PlayTransitionView: View {
         tile = origin
         corner = min(origin.width, origin.height) / 2
 
-        withAnimation(.easeOut(duration: 0.18 * speed)) { shade = 1 }
+        Task { @MainActor in
+            withAnimation(.easeOut(duration: 0.18 * speed)) { shade = 1 }
 
-        after(0.16 * speed) {
+            try? await Task.sleep(nanoseconds: UInt64(0.16 * speed * 1_000_000_000))
             withAnimation(.easeInOut(duration: 0.44 * speed)) {
                 tile = big
                 corner = 46
             }
-        }
-        after(0.64 * speed) {
+
+            try? await Task.sleep(nanoseconds: UInt64(0.48 * speed * 1_000_000_000))
             #if DEBUG
             if Shot.freezePlay { return }
             #endif
@@ -73,16 +74,10 @@ struct PlayTransitionView: View {
                 logoAlpha = 0
                 shade = 0
             }
-        }
-        after(0.98 * speed) {
-            #if DEBUG
-            if Shot.freezePlay { return }
-            #endif
+
+            try? await Task.sleep(nanoseconds: UInt64(0.34 * speed * 1_000_000_000))
             store.finishPending()
         }
     }
 
-    private func after(_ seconds: Double, _ work: @escaping () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
-    }
 }
